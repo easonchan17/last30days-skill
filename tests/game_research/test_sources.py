@@ -1,0 +1,349 @@
+"""Steam, YouTube and 其乐 clients against dummy responses with the recorded shape."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from game_research import collect, transport
+from game_research import repository as repo
+from game_research.sources import PlatformNotAllowed, keylol, steam, youtube
+from game_research.textutil import html_to_text
+from tests.game_research import support as s
+
+
+def _payload(call: dict) -> dict:
+    return json.loads(call["params"]["input_json"])
+
+
+def _collect_youtube(store, ids, fetch, **overrides):
+    options = {"api_key": s.DUMMY_KEY, "fetch": fetch, "search_budget": 5, "window_days": 30}
+    options.update(overrides)
+    return collect.collect_youtube(store, ids["run"], ids["game"], **options)
+
+
+def _youtube_fetch() -> s.FakeFetch:
+    """Two videos from one search; only vid001 has comments (three in total)."""
+    return (s.FakeFetch()
+            .route("search", s.yt_search(["vid001", "vid002", "vid001"], total=40))
+            .route("/videos", s.yt_videos(["vid001", "vid002"]))
+            .route("commentThreads", s.yt_threads_for_first_video)
+            .route("comments", lambda url, kw: s.yt_comments_page(
+                [s.yt_comment("r2", " Reply two ", parent="t1")])))
+
+
+class TestSteam:
+    def test_reviews_follow_the_cursor_and_stop_when_a_page_is_empty(self, store):
+        ids = s.seed(store)
+        pages = [s.steam_page([s.steam_review("r1"), s.steam_review("r2", lang="tchinese")], cursor="c2"),
+                 s.steam_page([s.steam_review("r3")], cursor="c3"), s.steam_page([], cursor="")]
+        fetch = s.FakeFetch().route("GetAppReviews", lambda url, kw: pages.pop(0))
+        result = collect.collect_steam_reviews(store, ids["run"], ids["game"], fetch=fetch,
+                                               window_days=90, languages=("schinese", "tchinese"))
+        assert (result.threads, result.created_threads, result.requests, result.completeness) == (3, 3, 3, "full")
+        first = _payload(fetch.calls[0])
+        assert first["appid"] == s.STEAM_APPID and first["languages"] == ["schinese", "tchinese"]
+        assert first["cursor"] == "*" and first["num_per_page"] == 100 and first["filter"] == "recent"
+        assert first["date_range_start"] < first["date_range_end"]
+        assert _payload(fetch.calls[1])["cursor"] == "c2" and _payload(fetch.calls[2])["cursor"] == "c3"
+        assert fetch.calls[0]["url"] == steam.REVIEWS_URL
+        row = store.execute("SELECT * FROM threads WHERE external_id = 'r2'").fetchone()
+        assert row["kind"] == "review" and row["language"] == "zh-TW" and row["status"] == "active"
+        assert row["game_id"] == ids["game"] and row["published_at"] == repo.iso_from_ts(1796000000)
+        stats = json.loads(row["stats_json"])
+        assert stats["voted_up"] is True and stats["playtime_at_review"] == 240
+        source = store.execute("SELECT access_method, completeness FROM sources").fetchone()
+        assert "GetAppReviews" in source["access_method"] and source["completeness"] == "full"
+
+    def test_rate_limit_keeps_what_was_collected_and_reports_partial(self, store):
+        ids = s.seed(store)
+        pages = [s.steam_page([s.steam_review("r1")])]
+
+        def handler(url, kwargs):
+            if pages:
+                return pages.pop(0)
+            raise transport.RateLimited("HTTP 429", 429, "")
+
+        result = collect.collect_steam_reviews(store, ids["run"], ids["game"],
+                                               fetch=s.FakeFetch().route("GetAppReviews", handler))
+        assert result.threads == 1 and result.completeness == "partial" and "429" in result.stopped
+
+    def test_bad_arguments_are_refused_before_any_request(self, store):
+        ids = s.seed(store)
+        fetch = s.FakeFetch()
+        with pytest.raises(ValueError):
+            collect.collect_steam_reviews(store, ids["run"], ids["game"], fetch=fetch, order="newest")
+        with pytest.raises(ValueError):
+            list(steam.iter_reviews(fetch, s.STEAM_APPID, page_size=500))
+        with pytest.raises(ValueError):
+            list(steam.iter_reviews(fetch, s.STEAM_APPID, order="oldest"))
+        assert fetch.calls == []
+
+    def test_a_game_without_an_appid_cannot_be_collected(self, store):
+        ids = s.seed(store)
+        game = repo.add_game(store, category_key="farming_life_sim", name_official="No Appid Game")
+        with pytest.raises(repo.RepositoryError):
+            collect.collect_steam_reviews(store, ids["run"], game, fetch=s.FakeFetch())
+
+    def test_recollecting_updates_in_place_instead_of_duplicating(self, store):
+        ids = s.seed(store)
+        first = s.FakeFetch().route("GetAppReviews", s.steam_page([s.steam_review("r1", text=" Old text ")]))
+        second = s.FakeFetch().route("GetAppReviews", s.steam_page([s.steam_review("r1", text=" New text ")]))
+        collect.collect_steam_reviews(store, ids["run"], ids["game"], fetch=first, window_days=None)
+        result = collect.collect_steam_reviews(store, ids["run"], ids["game"], fetch=second, window_days=None)
+        assert result.threads == 1 and result.created_threads == 0
+        assert store.execute("SELECT COUNT(*) AS n FROM threads").fetchone()["n"] == 1
+        assert store.execute("SELECT body_text FROM threads").fetchone()["body_text"] == " New text "
+
+    def test_news_and_app_details(self, store):
+        ids = s.seed(store)
+        news = {"appnews": {"appid": s.STEAM_APPID, "count": 1, "newsitems": [{
+            "gid": "n1", "title": "Dummy update", "contents": " Patch notes ",
+            "url": f"https://store.steampowered.com/news/app/{s.STEAM_APPID}/view/n1",
+            "date": 1796000000, "feedlabel": "steam_community_announcements"}]}}
+        result = collect.collect_steam_news(store, ids["run"], ids["game"],
+                                            fetch=s.FakeFetch().route("GetNewsForApp", news))
+        assert result.threads == 1
+        assert store.execute("SELECT kind, title FROM threads").fetchone()["kind"] == "news"
+        details = s.FakeFetch().route("appdetails", {"413150": {"success": True, "data": {
+            "name": "Dummy Farm Game", "type": "game", "developers": ["Dummy Dev"],
+            "genres": [{"description": "Indie"}], "recommendations": {"total": 900}}}})
+        info = steam.fetch_app_details(details, s.STEAM_APPID)
+        assert info["name"] == "Dummy Farm Game" and info["recommendations_total"] == 900
+        assert info["genres"] == ["Indie"]
+        assert details.calls[0]["url"].startswith("https://store.steampowered.com/api/appdetails")
+        missing = s.FakeFetch().route("appdetails", {"1": {"success": False}})
+        assert steam.fetch_app_details(missing, 1) is None
+
+
+class TestYouTube:
+    def test_search_threads_and_replies_form_a_linked_tree(self, store):
+        ids = s.seed(store)
+        repo.add_query(store, ids["run"], language="zh-CN", text="假农场 为什么弃坑",
+                       game_id=ids["game"], intent="youtube")
+        fetch = _youtube_fetch()
+        result = _collect_youtube(store, ids, fetch)
+        assert (result.threads, result.comments, result.completeness) == (2, 3, "full")
+        search = fetch.calls[0]
+        assert search["url"] == "https://www.googleapis.com/youtube/v3/search/list"
+        assert search["params"]["q"] == "假农场 为什么弃坑"
+        assert search["params"]["relevanceLanguage"] == "zh" and search["params"]["regionCode"] == "CN"
+        assert search["params"]["type"] == "video" and search["params"]["publishedAfter"]
+        assert repo.api_usage_today(store, "youtube.search") == 1
+
+        def comment(external_id):
+            return store.execute("SELECT * FROM comments WHERE external_id = ?", (external_id,)).fetchone()
+
+        top, reply, second = comment("t1"), comment("r1"), comment("t2")
+        assert top["depth"] == 0 and second["depth"] == 0
+        assert reply["parent_comment_id"] == top["id"] and reply["root_comment_id"] == top["id"] and reply["depth"] == 1
+        assert reply["body_text"] == " Reply one " and "lc=r1" in reply["url"]
+        assert store.execute("SELECT COUNT(*) AS n FROM reply_relations").fetchone()["n"] == 1
+        video = store.execute("SELECT * FROM threads WHERE external_id = 'vid001'").fetchone()
+        assert video["kind"] == "video" and video["language"] == "zh-CN"
+        assert json.loads(video["stats_json"])["comment_count"] == 3
+        assert video["community"] == "Dummy Channel"
+        assert store.execute("SELECT COUNT(*) AS n FROM threads").fetchone()["n"] == 2  # duplicate search hit collapsed
+
+    def test_the_daily_search_budget_stops_the_search_loop_only(self, store):
+        ids = s.seed(store)
+        for text in ("假农场 弃坑", "Dummy Farm quit"):
+            repo.add_query(store, ids["run"], language="zh-CN" if "农场" in text else "en", text=text,
+                           game_id=ids["game"], intent="youtube")
+        fetch = _youtube_fetch()
+        result = _collect_youtube(store, ids, fetch, search_budget=1)
+        assert result.threads == 2 and result.comments == 3
+        assert "预算" in result.stopped and result.completeness == "partial"
+        assert sum(1 for call in fetch.urls() if "search/list" in call) == 1
+
+    def test_nothing_is_searched_without_a_budget(self, store):
+        ids = s.seed(store)
+        fetch = _youtube_fetch()
+        result = _collect_youtube(store, ids, fetch, search_budget=0)
+        assert fetch.calls == [] and result.threads == 0 and result.completeness == "empty"
+
+    def test_spent_quota_and_disabled_comments_are_reported_not_fatal(self, store):
+        ids = s.seed(store)
+        repo.add_query(store, ids["run"], language="en", text="Dummy Farm quit", game_id=ids["game"], intent="youtube")
+        exhausted = _youtube_fetch().route("search", s.raising(youtube.QuotaExceeded("配额已用完")))
+        result = _collect_youtube(store, ids, exhausted)
+        assert "配额" in result.stopped and result.threads == 0
+        disabled = (_youtube_fetch().route("/videos", s.yt_videos(["vid001"]))
+                    .route("commentThreads", s.raising(youtube.CommentsDisabled("关闭了评论"))))
+        result = _collect_youtube(store, ids, disabled)
+        assert result.threads == 2 and result.comments == 0  # the second video has no details
+        assert any("关闭了评论" in note for note in result.limits)
+
+    def test_replies_can_be_skipped_and_do_not_cost_requests(self, store):
+        ids = s.seed(store)
+        fetch = _youtube_fetch()
+        result = _collect_youtube(store, ids, fetch, fetch_replies=False, video_ids=["vid001"])
+        assert result.comments == 3  # two top-level comments and the one inline reply
+        assert not any("comments/list" in url for url in fetch.urls())
+
+    def test_through_the_real_transport_every_request_is_honest(self, store, monkeypatch):
+        ids = s.seed(store)
+        routed = _youtube_fetch()
+        seen: list[dict] = []
+
+        def dispatch(url, headers, params, timeout, retries):
+            seen.append({"url": url, "headers": dict(headers), "params": dict(params or {})})
+            return routed(url, params=params, headers=headers)
+
+        monkeypatch.setattr(transport, "_dispatch", dispatch)
+        result = _collect_youtube(store, ids, transport.fetch_json, video_ids=["vid001"])
+        assert result.comments == 3 and seen
+        for call in seen:
+            assert call["headers"]["User-Agent"] == transport.config.USER_AGENT
+            assert set(call["headers"]) == {"User-Agent", "Accept", "X-goog-api-key"}
+            assert call["url"].startswith("https://www.googleapis.com/youtube/v3/")
+
+
+class TestKeylol:
+    def _client(self, routes, sleeps):
+        fetch = s.FakeFetch()
+        for marker, response in routes:
+            fetch.route(marker, response)
+        return keylol.KeylolClient(fetch=fetch, sleep=sleeps.append), fetch
+
+    def test_opt_in_is_required_and_nothing_is_requested_without_it(self, store):
+        ids = s.seed(store)
+        sleeps: list[float] = []
+        client, fetch = self._client([("/robots.txt", (200, s.KEYLOL_ROBOTS))], sleeps)
+        with pytest.raises(PlatformNotAllowed):
+            collect.collect_keylol(store, ids["run"], ids["game"], board_ids=[251], enabled=False, client=client)
+        assert fetch.calls == []
+
+    def test_board_and_thread_pages_are_parsed_and_linked(self, store):
+        ids = s.seed(store)
+        sleeps: list[float] = []
+        client, fetch = self._client([
+            ("/robots.txt", (200, s.KEYLOL_ROBOTS)),
+            ("/f251-1", (200, s.keylol_board_html([(101, "星露谷物语讨论帖"), (102, "另一个游戏的帖子")]))),
+            ("/t101-1-1", (200, s.keylol_thread_html())),
+        ], sleeps)
+        result = collect.collect_keylol(store, ids["run"], ids["game"], board_ids=[251], enabled=True,
+                                        title_filter=["星露"], client=client)
+        assert (result.threads, result.comments, result.completeness) == (1, 1, "full")
+        assert [call["url"] for call in fetch.calls] == [
+            "https://keylol.com/robots.txt", "https://keylol.com/f251-1", "https://keylol.com/t101-1-1"]
+        thread = store.execute("SELECT * FROM threads").fetchone()
+        assert thread["title"] == "假帖子标题" and thread["body_text"] == "假帖子第一行\n第二行 & 转义字符"
+        assert thread["community"] == "其乐版块 251" and thread["published_at"].startswith("2026-11-20")
+        assert thread["url"] == "https://keylol.com/t101-1-1" and thread["game_id"] == ids["game"]
+        post = store.execute("SELECT * FROM comments").fetchone()
+        assert post["body_text"].startswith("[引用]假帖子第一行") and "我也觉得好玩" in post["body_text"]
+        assert "var a" not in post["body_text"] and "[图片]" in post["body_text"]
+        assert post["published_at"] == "2026-11-20T01:00:00Z" and post["author_display"] == "Dummy Replier"
+        assert post["url"] == "https://keylol.com/forum.php?mod=redirect&goto=findpost&ptid=101&pid=502"
+        assert sleeps and all(0 < wait <= 5.0 for wait in sleeps) and len(sleeps) == len(fetch.calls) - 1
+
+    def test_a_disallowed_path_is_never_requested(self, store):
+        ids = s.seed(store)
+        sleeps: list[float] = []
+        client, fetch = self._client([("/robots.txt", (200, "User-agent: *\nDisallow: /f251\n"))], sleeps)
+        result = collect.collect_keylol(store, ids["run"], ids["game"], board_ids=[251], enabled=True, client=client)
+        assert "robots.txt" in result.stopped and [c["url"] for c in fetch.calls] == ["https://keylol.com/robots.txt"]
+        assert result.completeness == "partial" and result.threads == 0
+
+    def test_a_challenge_page_stops_the_run(self, store):
+        ids = s.seed(store)
+        sleeps: list[float] = []
+        challenge = '<html><head><title>访问验证</title></head><body>请完成下方验证</body></html>'
+        client, fetch = self._client([("/robots.txt", (200, s.KEYLOL_ROBOTS)), ("/f251-1", (403, challenge))], sleeps)
+        result = collect.collect_keylol(store, ids["run"], ids["game"], board_ids=[251], enabled=True, client=client)
+        assert "停止" in result.stopped and len(fetch.calls) == 2
+
+    def test_gated_missing_and_filtered_threads(self, store):
+        ids = s.seed(store)
+        sleeps: list[float] = []
+        gated_board = s.keylol_board_html([(201, "星露谷物语旧帖"), (202, "星露谷物语已删帖"), (203, "别的游戏")])
+        pages = {"/t201-1-1": s.keylol_thread_html(gated=True), "/t202-1-1": s.keylol_thread_html()}
+
+        def thread_page(url, kwargs):
+            if url.endswith("/t202-1-1"):
+                return (200, '<html><head><title>提示 - 其乐</title></head><body>抱歉，指定的主题不存在</body></html>')
+            return (200, pages[url[len("https://keylol.com"):]])
+
+        client, fetch = self._client([
+            ("/robots.txt", (200, s.KEYLOL_ROBOTS)), ("/f251-1", (200, gated_board)),
+            ("/t201-1-1", thread_page), ("/t202-1-1", thread_page)], sleeps)
+        result = collect.collect_keylol(store, ids["run"], ids["game"], board_ids=[251], enabled=True,
+                                        title_filter=["星露"], client=client)
+        assert result.threads == 1 and result.completeness == "partial"
+        assert any("要求登录" in note for note in result.limits) and any("未收录" in note for note in result.limits)
+        thread = store.execute("SELECT title, body_text FROM threads").fetchone()
+        assert thread["title"] == "假帖子标题" and thread["body_text"] == ""  # subject visible, body gated
+
+    def test_request_cap_and_blocked_status(self, store):
+        sleeps: list[float] = []
+        client, fetch = self._client([("/robots.txt", (200, s.KEYLOL_ROBOTS)),
+                                      ("/f251-1", (200, s.keylol_board_html([(101, "假帖子标题")]))),
+                                      ("/t101-1-1", (302, ""))], sleeps)
+        with pytest.raises(keylol.KeylolBlocked):
+            client.thread_posts(101)  # a 302 is a login or verification wall
+        assert [call["url"] for call in fetch.calls] == [
+            "https://keylol.com/robots.txt", "https://keylol.com/t101-1-1"]
+        client.requests = client.max_requests
+        with pytest.raises(keylol.KeylolError):
+            client.board_threads(251)
+        assert len(fetch.calls) == 2  # the cap stops the request before it is sent
+
+    def test_robots_rules(self):
+        rules = ("User-agent: *\nDisallow: /api/\nDisallow: /api.php\n\n"
+                 "User-agent: game-research\nDisallow: /private$\nAllow: /private/ok\n\n"
+                 "User-agent: otherbot\nDisallow: /\n")
+        assert keylol.robots_allows(rules, "/f251-1")
+        assert keylol.robots_allows(rules, "/t101-1-1")
+        assert not keylol.robots_allows(rules, "/api.php")
+        assert keylol.robots_allows(rules.replace("Disallow: /api.php\n", ""), "/api.php")  # "/api/" is not its prefix
+        assert not keylol.robots_allows(rules, "/private")
+        assert keylol.robots_allows(rules, "/private/x")  # "/private$" matches the exact path only
+        assert keylol.robots_allows(rules, "/private/ok")  # the longer allow rule wins
+        assert keylol.robots_allows(rules, "/anything")  # another agent's rules do not apply
+        assert keylol.robots_allows("", "/f251-1")
+
+    def test_page_fetch_refuses_other_hosts_and_sends_no_cookie(self, monkeypatch):
+        with pytest.raises(keylol.KeylolBlocked):
+            keylol.fetch_page("https://evil.example/f251-1")
+        requested: dict[str, object] = {}
+
+        class _Response:
+            status = 200
+            headers = _Headers()
+
+            def read(self, limit):
+                return "<html></html>".encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        installed: list[object] = []
+
+        def open_(request, timeout):
+            requested["ua"] = request.get_header("User-agent")
+            requested["cookie"] = request.get_header("Cookie")
+            return _Response()
+
+        def build_opener(*handlers):
+            installed.extend(handlers)
+            return type("Opener", (), {"open": staticmethod(open_)})()
+
+        monkeypatch.setattr(keylol.urllib.request, "build_opener", build_opener)
+        assert keylol.fetch_page(f"{keylol.BASE}/robots.txt") == (200, "<html></html>")
+        assert requested["ua"] == transport.config.USER_AGENT and requested["cookie"] is None
+        assert [type(handler).__name__ for handler in installed] == ["_NoRedirect"]
+
+    def test_html_to_text(self):
+        assert html_to_text("a<br />b &amp; c") == "a\nb & c"
+        assert html_to_text("x<script>bad()</script>y") == "xy"
+        assert html_to_text("<div class=\"quote\"><blockquote>q</blockquote></div>z").startswith("[引用]q")
+
+
+class _Headers:
+    def get_content_charset(self):
+        return "utf-8"
