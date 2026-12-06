@@ -61,7 +61,7 @@ PLATFORMS: dict[str, Platform] = {
         Platform(
             "keylol", "其乐", "opt-in",
             ("keylol.com",),
-            "匿名公开网页：Discuz! 版块页与帖子页（不登录、不带 Cookie）",
+            "匿名公开网页，明确直连（不使用环境或系统代理）：Discuz! 版块页与帖子页（不登录、不带 Cookie）",
             "无",
             "需低频、遵守 robots.txt 并注明出处；遇到验证或封锁即停止；要求登录的历史帖不采集。",
             "默认关闭。",

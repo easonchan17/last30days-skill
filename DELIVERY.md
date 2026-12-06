@@ -83,12 +83,16 @@
 
 **测试**（`tests/game_research/`）：`conftest.py`、`support.py`（全部编造数据）、`test_contract.py`（注册表即决策记录；Skill 文档与命令一致）、`test_security.py`（传输层策略、密钥不落库、作者哈希、地址策略）、`test_sources.py`（三客户端对仿真响应）、`test_flow.py`（离线端到端与命令行）、`test_multilingual.py`、`test_retention.py`。
 
-### 2.2 修改文件
+### 2.2 修改文件（基线提交 `2573eecc` 之后）
 
 | 文件 | 修改 |
 |---|---|
-| `PHASE1_AUDIT.md` | 头部状态行与 §18 标题：记录"阶段二范围已批准并已实施"及其批复细节 |
-| `HANDOFF.md` | 顶部加完成说明（见本次更新） |
+| `PHASE1_AUDIT.md` | 头部状态行与 §18 标题：记录"阶段二范围已批准并已实施"及其批复细节（已含在基线提交内） |
+| `HANDOFF.md` | 顶部加完成说明（已含在基线提交内） |
+| `skills/game-research/scripts/game_research/sources/keylol.py` | 其乐客户端改为**明确直连**（2026-12-07 用户决定）：新增 `build_opener()`，用 `ProxyHandler({})` 屏蔽环境变量与系统设置里的代理，页面读取不再隐式经代理发出；不重定向、证书校验、诚实 UA 等不变。`git diff` 可查 |
+| `skills/game-research/scripts/game_research/sources/__init__.py` | 平台注册表中其乐的接入方式文案同步（明确直连） |
+| `skills/game-research/references/sources.md` | 其乐一行同步直连说明 |
+| `tests/game_research/test_sources.py` | 新增直连测试：设置 `http_proxy`/`https_proxy` 环境变量后，默认 opener 会携带代理而其乐 opener 完全没有代理处理器；既有 `fetch_page` 测试同步断言传入的 ProxyHandler 为空 |
 
 ### 2.3 删除文件
 
@@ -104,7 +108,7 @@
 |---|---|---|---|---|---|---|---|---|---|
 | Steam | `IUserReviewsService/GetAppReviews`（游标分页、日期/语言/好评差评过滤）；`ISteamNews/GetNewsForApp`；`store.steampowered.com/api/appdetails`（官方主机上的未文档化接口，仅 `steam info` 用） | 官方 Web API | 匿名 | 否 | 否 | 否 | 免费 | 评价全量可翻（近期序）；新闻按 `count`；应用信息 | **已接入**★（本次实测：评价 200 条 + 新闻 5 条 + 应用信息） |
 | YouTube | Data API v3：`search.list`（每日预算 80/100，可 `--video` 绕过搜索）、`videos.list`、`commentThreads.list`、`comments.list` | 官方 API | API Key | 是（`X-goog-api-key`，只发给 `www.googleapis.com`） | 否 | 否 | 免费（每日 100 次搜索额度） | 公开视频的评论与回复；无字幕（官方接口拿不到他人字幕） | **代码就绪**☆，等待用户提供 Key 后验证 |
-| 其乐 Keylol | `keylol.com` 匿名网页：`/robots.txt`、版块页 `/fN-M`、帖子页 `/tN-M-1` | 匿名公开网页 | 无 | 否 | 否 | 否 | 免费 | 版块列表与帖子楼层；要求登录的历史帖标记后跳过 | **代码就绪、默认关**☆；未在线验证（每次使用前需用户同意，本次未同意） |
+| 其乐 Keylol | `keylol.com` 匿名网页：`/robots.txt`、版块页 `/fN-M`、帖子页 `/tN-M-1`；**明确直连**（`ProxyHandler({})` 屏蔽环境与系统代理，2026-12-07 用户决定） | 匿名公开网页 | 无 | 否 | 否 | 否 | 免费 | 版块列表与帖子楼层；要求登录的历史帖标记后跳过 | **代码就绪、默认关**☆；未在线验证（每次使用前需用户同意，本次未同意） |
 | Reddit | 无接口 | 仅人工录入（`evidence add`） | — | — | — | — | — | 研究者自己粘贴的文本 | **人工录入入口已实现**；自动化采集不成立（政策，§17.11） |
 | Bilibili / NGA / 百度贴吧 / 小黑盒 / 3DM / 机核 / TapTap | 无接口 | 仅人工录入 | — | — | — | — | — | 同上 | **人工录入入口已实现**；自动化采集被风控/条款/robots 阻断（§17.3–17.10） |
 | Hacker News / GitHub / V2EX | 引擎有客户端 | 未实现 | — | — | — | — | — | — | 批准范围中的"可选"项，第一版未做 |
@@ -314,7 +318,7 @@ Steam 评价下方的评论（无官方读取途径）、Steam 社区帖（无�
 3. **是否更新 README 及 12 种语言译文**（若本工具要对外宣传）。
 4. **YouTube API Key** 何时提供（提供后可验证 YouTube 全路径）。Key 只应通过环境变量或权限 600 的密钥文件提供，不要贴在对话里。
 5. **是否同意其乐在线验证**（最多 4 个匿名请求；问过两次，尚未得到答复，按"未同意"处理，没有向其乐发送任何请求）。
-6. **其乐客户端隐式使用系统代理（2026-12-07 复核时发现，未改动）**：其乐的页面读取用的是 urllib 的默认 opener，它会自动采用环境变量或系统设置里的代理。在这台机器上实测（本地查询，未联网）它会读到 `127.0.0.1:7897`。也就是说其乐的请求会经由代理发出，出口 IP 是代理节点的 IP，而 Skill 文档没有说明这一点。Steam 与 YouTube 的请求不受影响（它们走引擎的钉扎连接，明确不使用代理）。需要你决定：其乐客户端是明确直连（与另外两个平台一致），还是沿用系统代理并在文档里写明。在你决定之前保持原样。
+6. ~~其乐客户端隐式使用系统代理~~ **已决定（2026-12-07 用户）并实施**：改为**明确直连**——`ProxyHandler({})` 屏蔽环境与系统代理，页面读取不再隐式经代理发出；证书校验、不重定向、诚实 UA 不变，`sources.md` 与平台注册表同步，测试锁定。如实说明边界：在 TUN + fake-IP 模式的机器上，"直连"意味着工具自己解析域名并直接发起连接，操作系统的 TUN 路由仍可能接管数据包——那是机器的网络配置，不是工具的设置；在无 TUN 的机器上就是字面意义的直连。
 
 ### 8.5 后续扩展方向
 

@@ -5,6 +5,12 @@ never sends a cookie; it identifies itself honestly, checks robots.txt before
 each path, spaces requests seconds apart, caps requests per run, and stops at
 the first sign of a challenge, a verification page or a block. Threads that the
 site gates behind a login are recorded as unavailable and left alone.
+
+Requests are explicitly direct (``ProxyHandler({})``): the tool never hands a
+page read to an ambient, environment or system proxy. Certificate validation
+stays on, as urllib's default. On a machine whose proxy runs in TUN/fake-IP
+mode the operating system may still route the packets, but that is the
+machine's routing, not a setting of this tool.
 """
 
 from __future__ import annotations
@@ -41,8 +47,18 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def build_opener() -> urllib.request.OpenerDirector:
+    """An opener that goes straight to keylol.com: no redirects, no proxy.
+
+    ``ProxyHandler({})`` overrides the ambient proxies (environment variables,
+    the OS proxy settings) that ``build_opener`` would otherwise pick up, so a
+    page read never rides a proxy the user did not ask for.
+    """
+    return urllib.request.build_opener(_NoRedirect(), urllib.request.ProxyHandler({}))
+
+
 def fetch_page(url: str, *, timeout: float = 20.0, max_bytes: int = 2_000_000) -> tuple[int, str]:
-    """GET one page from keylol.com without cookies, redirects or retries."""
+    """GET one page from keylol.com directly, without cookies, redirects or retries."""
     if not url.startswith(BASE + "/"):
         raise KeylolBlocked(f"只允许访问 {BASE} 下的页面：{url}")
     request = urllib.request.Request(url, headers={
@@ -50,7 +66,7 @@ def fetch_page(url: str, *, timeout: float = 20.0, max_bytes: int = 2_000_000) -
         "Accept": "text/html,*/*;q=0.8",
         "Accept-Language": "zh-CN,zh;q=0.9",
     })
-    opener = urllib.request.build_opener(_NoRedirect())
+    opener = build_opener()
     try:
         with opener.open(request, timeout=timeout) as response:
             raw = response.read(max_bytes + 1)

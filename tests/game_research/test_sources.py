@@ -207,6 +207,30 @@ class TestKeylol:
             fetch.route(marker, response)
         return keylol.KeylolClient(fetch=fetch, sleep=sleeps.append), fetch
 
+    def test_pages_are_read_directly_never_through_an_ambient_proxy(self, monkeypatch):
+        """The opener must not pick up environment or system proxy settings.
+
+        An empty ``ProxyHandler`` registers no per-protocol methods, so urllib's
+        ``add_handler`` drops it from the opener entirely — which is the desired
+        outcome: no handler, no proxy hop. The assertion is against the fact,
+        not the marker: no handler in the opener knows any proxy, while a
+        default opener built under the same environment does.
+        """
+        import urllib.request
+
+        monkeypatch.setenv("http_proxy", "http://127.0.0.1:9999")
+        monkeypatch.setenv("https_proxy", "http://127.0.0.1:9999")
+
+        def proxy_handlers(opener):
+            return [(h, h.proxies) for h in opener.handlers
+                    if isinstance(h, urllib.request.ProxyHandler)]
+
+        # A default opener would carry the ambient proxy set above (and on this
+        # development machine, the OS-level one as well)…
+        assert proxy_handlers(urllib.request.build_opener()), "assumption: default opener proxies"
+        # …while the keylol opener contains no proxy handler at all.
+        assert proxy_handlers(keylol.build_opener()) == []
+
     def test_opt_in_is_required_and_nothing_is_requested_without_it(self, store):
         ids = s.seed(store)
         sleeps: list[float] = []
@@ -336,7 +360,10 @@ class TestKeylol:
         monkeypatch.setattr(keylol.urllib.request, "build_opener", build_opener)
         assert keylol.fetch_page(f"{keylol.BASE}/robots.txt") == (200, "<html></html>")
         assert requested["ua"] == transport.config.USER_AGENT and requested["cookie"] is None
-        assert [type(handler).__name__ for handler in installed] == ["_NoRedirect"]
+        # The opener goes straight to the site: a no-redirect handler and a
+        # deliberately empty proxy list (no ambient or system proxy).
+        assert [type(handler).__name__ for handler in installed] == ["_NoRedirect", "ProxyHandler"]
+        assert installed[1].proxies == {}
 
     def test_html_to_text(self):
         assert html_to_text("a<br />b &amp; c") == "a\nb & c"
