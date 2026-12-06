@@ -194,11 +194,14 @@ class KeylolClient:
         self._last_request = time.monotonic()
 
     def _get(self, path: str) -> str:
+        # Count the request before it is made, so a refused, throttled or
+        # erroring attempt also spends the run's budget instead of silently
+        # raising the true number of requests sent.
         if self.requests >= self.max_requests:
             raise KeylolError(f"已达到本次运行的请求上限（{self.max_requests} 次），已停止。")
+        self.requests += 1
         self._throttle()
         status, text = self.fetch(BASE + path)
-        self.requests += 1
         if status != 200:
             # A redirect, a refusal or a throttle means a login wall, a
             # verification page or a block; none of them is retried.
@@ -263,24 +266,27 @@ def parse_board(html: str, fid: int = 0) -> list[dict[str, Any]]:
 def parse_thread(html: str) -> dict[str, Any]:
     subject = _SUBJECT.search(html or "")
     title = strip_tags(subject.group(1)) if subject else ""
-    posts: list[dict[str, Any]] = []
-    for match in _POST.finditer(html or ""):
-        author_cell, body_cell = match.group(1), match.group(2)
-        body_match = _POST_BODY.search(body_cell)
-        if not body_match:
-            continue
-        pid = int(body_match.group(1))
-        text = html_to_text(body_match.group(2))
-        floor_match = _POST_FLOOR.search(body_cell)
-        time_match = _POST_TIME.search(body_cell)
-        author_match = _POST_AUTHOR.search(author_cell) or _POST_AUTHOR_FALLBACK.search(author_cell)
-        posts.append({
-            "pid": pid,
-            "floor": strip_tags(floor_match.group(2)) if floor_match else "",
-            "author": strip_tags(author_match.group(1)) if author_match else "",
-            "published_at": _iso(time_match.group(2) or time_match.group(3) if time_match else None,
-                                 with_time=True),
-            "text": text,
-        })
     gated = GATED_MARKER in (html or "")
+    posts: list[dict[str, Any]] = []
+    if not gated:
+        # On a gated page every "post" the layout still contains is the gate's
+        # placeholder text, not player content; extract nothing.
+        for match in _POST.finditer(html or ""):
+            author_cell, body_cell = match.group(1), match.group(2)
+            body_match = _POST_BODY.search(body_cell)
+            if not body_match:
+                continue
+            pid = int(body_match.group(1))
+            text = html_to_text(body_match.group(2))
+            floor_match = _POST_FLOOR.search(body_cell)
+            time_match = _POST_TIME.search(body_cell)
+            author_match = _POST_AUTHOR.search(author_cell) or _POST_AUTHOR_FALLBACK.search(author_cell)
+            posts.append({
+                "pid": pid,
+                "floor": strip_tags(floor_match.group(2)) if floor_match else "",
+                "author": strip_tags(author_match.group(1)) if author_match else "",
+                "published_at": _iso(time_match.group(2) or time_match.group(3) if time_match else None,
+                                     with_time=True),
+                "text": text,
+            })
     return {"title": title, "posts": posts, "gated": gated}

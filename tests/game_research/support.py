@@ -220,6 +220,18 @@ def keylol_thread_html(*, gated: bool = False) -> str:
             '我也觉得好玩<script type="text/javascript">var a = 1;</script>'
             '<img src="static/image/smiley/dummy.gif" smilieid="1" /><img src="https://blob.example.invalid/a.jpg" />'
             '</td></tr></table></div></div></div></td></tr>')
+    elif gated:
+        # Observed on a real gated page (2026-12-07): the layout still carries
+        # the post rows, but every body is the gate's placeholder, not content.
+        posts = (
+            '<tr><td class="pls" valign="top"><div class="authi">'
+            '<a href="home.php?mod=space&amp;uid=1" class="xw1">Dummy Author</a></div></td>'
+            '<td class="plc"><div class="pi"><strong><a href="t101-1-1" id="postnum900" onclick="x()">'
+            '<em>楼主</em></a></strong><div class="pti"><div class="authi">'
+            '<em id="authorposton900">发表于 <span title="2024-01-05 10:00:00">很久以前</span></em>'
+            '</div></div></div><div class="pct"><div class="pcb"><div class="t_fsz"><table><tr>'
+            '<td class="t_f" id="postmessage_900">[图片]<br /><br />浏览此历史内容请先登录和绑定Steam账号</td>'
+            '</tr></table></div></div></div></td></tr>')
     marker = "浏览此历史内容请先登录和绑定Steam账号" if gated else ""
     return ('<html><head><meta charset="utf-8" /><title>假帖子标题 - 其乐</title></head><body>'
             '<h1 class="ts"><span id="thread_subject">假帖子标题</span></h1>'

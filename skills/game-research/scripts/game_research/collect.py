@@ -413,7 +413,8 @@ def collect_keylol(conn: sqlite3.Connection, run_id: int, game_id: int, *, board
             external_id=str(thread["tid"]), url=thread["url"],
             title=detail["title"] or thread["title"], body_text=first_post,
             community=f"其乐版块 {thread['fid']}", author_id=None,
-            published_at=thread.get("published_at"), access_method=KEYLOL_ACCESS)
+            published_at=thread.get("published_at"), access_method=KEYLOL_ACCESS,
+            language="zh-CN")  # the forum's content language, per the phase-1 audit
         result.threads += 1
         result.created_threads += int(created)
         for post in detail["posts"][1:]:
@@ -421,7 +422,8 @@ def collect_keylol(conn: sqlite3.Connection, run_id: int, game_id: int, *, board
                 conn, thread_id=thread_id, platform_key="keylol", external_id=str(post["pid"]),
                 body_text=post["text"],
                 url=keylol.POST_URL.format(tid=thread["tid"], pid=post["pid"]),
-                author_display=post["author"], published_at=post.get("published_at"))
+                author_display=post["author"], published_at=post.get("published_at"),
+                language="zh-CN")
             result.comments += 1
             result.created_comments += int(made)
     result.requests = client.requests

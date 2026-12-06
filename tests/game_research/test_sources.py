@@ -256,6 +256,7 @@ class TestKeylol:
         assert thread["title"] == "假帖子标题" and thread["body_text"] == "假帖子第一行\n第二行 & 转义字符"
         assert thread["community"] == "其乐版块 251" and thread["published_at"].startswith("2026-11-20")
         assert thread["url"] == "https://keylol.com/t101-1-1" and thread["game_id"] == ids["game"]
+        assert thread["language"] == "zh-CN"  # the forum's language, per the audit
         post = store.execute("SELECT * FROM comments").fetchone()
         assert post["body_text"].startswith("[引用]假帖子第一行") and "我也觉得好玩" in post["body_text"]
         assert "var a" not in post["body_text"] and "[图片]" in post["body_text"]
@@ -297,8 +298,12 @@ class TestKeylol:
                                         title_filter=["星露"], client=client)
         assert result.threads == 1 and result.completeness == "partial"
         assert any("要求登录" in note for note in result.limits) and any("未收录" in note for note in result.limits)
-        thread = store.execute("SELECT title, body_text FROM threads").fetchone()
+        thread = store.execute("SELECT title, body_text, language FROM threads").fetchone()
         assert thread["title"] == "假帖子标题" and thread["body_text"] == ""  # subject visible, body gated
+        assert thread["language"] == "zh-CN"
+        # The gated page's post rows carry the gate's placeholder, not content:
+        # no comment may enter the evidence store from a gated thread.
+        assert store.execute("SELECT COUNT(*) AS n FROM comments").fetchone()["n"] == 0
 
     def test_request_cap_and_blocked_status(self, store):
         sleeps: list[float] = []
@@ -313,6 +318,27 @@ class TestKeylol:
         with pytest.raises(keylol.KeylolError):
             client.board_threads(251)
         assert len(fetch.calls) == 2  # the cap stops the request before it is sent
+
+    def test_failed_attempts_spend_the_request_budget(self):
+        """A request that never answers still counts: only successful responses
+        used to increment the counter, so a run of dead links could exceed the
+        agreed request cap without the client noticing."""
+        sleeps: list[float] = []
+        attempts: list[str] = []
+
+        def failing_fetch(url, **kwargs):
+            attempts.append(url)
+            raise keylol.KeylolError("模拟连接失败")
+
+        client = keylol.KeylolClient(fetch=failing_fetch, sleep=sleeps.append, max_requests=2)
+        with pytest.raises(keylol.KeylolError):
+            client.board_threads(251)  # the robots request fails
+        with pytest.raises(keylol.KeylolError):
+            client.board_threads(251)  # the second attempt fails too
+        assert client.requests == 2 and len(attempts) == 2
+        with pytest.raises(keylol.KeylolError):
+            client.board_threads(251)  # the cap now refuses before any request goes out
+        assert len(attempts) == 2
 
     def test_robots_rules(self):
         rules = ("User-agent: *\nDisallow: /api/\nDisallow: /api.php\n\n"
