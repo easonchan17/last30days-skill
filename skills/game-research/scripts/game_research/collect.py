@@ -50,10 +50,16 @@ class CollectResult:
         return line + (f"；提前结束：{self.stopped}" if self.stopped else "")
 
 
-def _window(window_days: int | None) -> tuple[int | None, int | None]:
+def _window(window_days: int | None, as_of: str | None = None) -> tuple[int | None, int | None]:
+    """The collection window as timestamps; ``as_of`` (YYYY-MM-DD) moves the
+    end to that date so a historical window can be re-collected for
+    comparison instead of always ending now."""
     if not window_days or int(window_days) <= 0:
         return None, None
-    end = datetime.now(timezone.utc)
+    if as_of:
+        end = datetime.fromisoformat(as_of).replace(tzinfo=timezone.utc, hour=23, minute=59, second=59)
+    else:
+        end = datetime.now(timezone.utc)
     return int((end - timedelta(days=int(window_days))).timestamp()), int(end.timestamp())
 
 
@@ -111,11 +117,13 @@ class _Counter:
 def collect_steam_reviews(conn: sqlite3.Connection, run_id: int, game_id: int, *,
                           languages: tuple[str, ...] = ("schinese", "tchinese", "english"),
                           window_days: int | None = None, max_pages: int = 10,
-                          order: str = "recent", fetch: JSONFetch | None = None) -> CollectResult:
+                          order: str = "recent", as_of: str | None = None,
+                          fetch: JSONFetch | None = None) -> CollectResult:
     """User reviews of the game's Steam app, collected one language at a time.
 
     ``window_days`` defaults to the run's registered window (``None`` on the
-    run means no date filter). A single mixed request returns whichever
+    run means no date filter); ``as_of`` moves the window's end to that date
+    for historical comparisons. A single mixed request returns whichever
     language dominates recent reviews (on this game's first run: 181 of 200
     were English), so each language pages on its own with its own
     ``max_pages``; a quiet language stops at its own empty cursor instead of
@@ -124,7 +132,7 @@ def collect_steam_reviews(conn: sqlite3.Connection, run_id: int, game_id: int, *
     require_automated("steam")
     appid = _appid(conn, game_id)
     window_days = _resolve_run_window(conn, run_id, window_days)
-    start_ts, end_ts = _window(window_days)
+    start_ts, end_ts = _window(window_days, as_of)
     result = CollectResult(platform="steam", limits=[
         "Steam 评价是扁平列表，每条评价下方的评论没有官方读取途径。",
         "评价的原始链接是 Valve 的固定格式，含作者的公开档案编号。",
@@ -235,11 +243,13 @@ def collect_youtube(conn: sqlite3.Connection, run_id: int, game_id: int, *, api_
                     query_ids: list[int] | None = None, window_days: int | None = None,
                     max_videos: int = 10, max_threads_per_video: int = 50,
                     max_replies_per_thread: int = 100, fetch_replies: bool = True,
-                    search_budget: int = 0, fetch: JSONFetch | None = None,
+                    search_budget: int = 0, as_of: str | None = None,
+                    fetch: JSONFetch | None = None,
                     video_ids: list[str] | None = None) -> CollectResult:
     """Collect comment threads and replies for videos found in two ways.
 
-    ``window_days`` defaults to the run's registered window. ``video_ids``
+    ``window_days`` defaults to the run's registered window; ``as_of`` moves
+    the window's end to that date for historical comparisons. ``video_ids``
     names the videos directly (found, for example, with the host's own web
     search) and costs no search quota. Otherwise stored queries are searched,
     and every ``search.list`` call is counted against the daily budget before
@@ -253,7 +263,7 @@ def collect_youtube(conn: sqlite3.Connection, run_id: int, game_id: int, *, api_
     ])
     call = youtube.make_call(fetch or transport.fetch_json, api_key)
     window_days = _resolve_run_window(conn, run_id, window_days)
-    start_ts, end_ts = _window(window_days)
+    start_ts, end_ts = _window(window_days, as_of)
     fmt = "%Y-%m-%dT%H:%M:%SZ"
     published_after = datetime.fromtimestamp(start_ts, timezone.utc).strftime(fmt) if start_ts else None
     published_before = datetime.fromtimestamp(end_ts, timezone.utc).strftime(fmt) if end_ts else None

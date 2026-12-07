@@ -179,6 +179,7 @@ def build_parser() -> argparse.ArgumentParser:
     steam.add_argument("--languages", default="schinese,tchinese,english")
     steam.add_argument("--max-pages", type=int, default=10)
     steam.add_argument("--order", default="recent", choices=("recent", "updated", "helpful", "funny"))
+    steam.add_argument("--as-of", help="历史对比用：窗口终点 YYYY-MM-DD（默认到今天）")
     news = action("collect", "steam-news", help="采集 Steam 官方新闻与更新说明")
     _collector(news)
     news.add_argument("--count", type=int, default=10)
@@ -194,6 +195,7 @@ def build_parser() -> argparse.ArgumentParser:
     video.add_argument("--max-videos", type=int, default=10)
     video.add_argument("--max-threads", type=int, default=50)
     video.add_argument("--no-replies", action="store_true")
+    video.add_argument("--as-of", help="历史对比用：窗口终点 YYYY-MM-DD（默认到今天）")
 
     reddit_cmd = action("collect", "reddit", help="经 Arctic Shift 存档采集 Reddit 讨论（需显式开启）")
     _collector(reddit_cmd)
@@ -253,6 +255,14 @@ def build_parser() -> argparse.ArgumentParser:
     msteam.add_argument("--languages", default="schinese,tchinese,english")
     msteam.add_argument("--window-days", type=int, default=365)
     msteam.add_argument("--no-players", action="store_true", help="跳过同时在线人数")
+
+    timeline = action("metrics", "timeline", help="逐月评价量：按自然月探测每个语言的评价总数")
+    timeline.add_argument("--game", type=int, required=True)
+    timeline.add_argument("--languages", default="schinese,tchinese,english")
+    timeline.add_argument("--months", type=int, default=12)
+    timeline.add_argument("--as-of", help="历史锚点 YYYY-MM-DD（默认今天；最后一个月截至该日）")
+    timeline.add_argument("--render-only", action="store_true",
+                          help="不发起请求，只渲染已存的逐月数据")
 
     heat_cmd = sub.add_parser("heat", help="输出类目热度榜（离线，读取已采集的指标）")
     heat_cmd.add_argument("run_id", type=int, nargs="?", default=None,
@@ -377,7 +387,7 @@ def _run_command(args: argparse.Namespace, settings: config.Settings,
         _print_result(collect.collect_steam_reviews(
             conn, args.run_id, args.game, window_days=_resolve_window(conn, args),
             languages=tuple(_csv(args.languages)), max_pages=args.max_pages,
-            order=args.order))
+            order=args.order, as_of=getattr(args, "as_of", None)))
     elif command == "collect steam-news":
         _print_result(collect.collect_steam_news(conn, args.run_id, args.game, count=args.count))
     elif command == "steam info":
@@ -392,7 +402,7 @@ def _run_command(args: argparse.Namespace, settings: config.Settings,
             query_ids=args.query or None, window_days=_resolve_window(conn, args),
             max_videos=args.max_videos, max_threads_per_video=args.max_threads,
             fetch_replies=not args.no_replies, search_budget=settings.youtube_search_budget,
-            video_ids=args.video or None))
+            as_of=getattr(args, "as_of", None), video_ids=args.video or None))
     elif command == "collect reddit":
         _print_result(collect.collect_reddit_archive(
             conn, args.run_id, args.game, subreddits=args.subreddit,
@@ -433,6 +443,13 @@ def _run_command(args: argparse.Namespace, settings: config.Settings,
             conn, args.game, languages=tuple(_csv(args.languages)),
             window_days=args.window_days, with_players=not args.no_players)
         _emit(result)
+    elif command == "metrics timeline":
+        if not args.render_only:
+            result = metrics.capture_steam_monthly(
+                conn, args.game, languages=tuple(_csv(args.languages)),
+                months=args.months, as_of=args.as_of)
+        sys.stdout.write(metrics.render_timeline(conn, args.game,
+                                                 languages=tuple(_csv(args.languages))))
     elif command == "heat":
         game_ids = args.game or None
         if args.run_id is not None and not args.game:

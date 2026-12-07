@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 
 import pytest
 
@@ -685,3 +686,76 @@ class TestSteamMetrics:
         with pytest.raises(repo.RepositoryError):
             metrics.capture_steam_metrics(store, game, languages=("schinese",), window_days=365,
                                           fetch=s.FakeFetch())
+
+
+class TestMonthlyTimeline:
+    """The period column, the monthly capture and historical windows."""
+
+    def test_v2_metrics_table_is_rebuilt_with_the_period_column(self, tmp_path):
+        import sqlite3
+        from game_research import db
+        path = tmp_path / "old.db"
+        old = sqlite3.connect(path)
+        old.executescript("""
+            CREATE TABLE games (id INTEGER PRIMARY KEY, name_official TEXT);
+            CREATE TABLE game_metrics (
+                id INTEGER PRIMARY KEY, game_id INTEGER NOT NULL, metric TEXT,
+                language TEXT NOT NULL DEFAULT '', value TEXT, captured_at TEXT,
+                caveat TEXT NOT NULL DEFAULT '', UNIQUE (game_id, metric, language));
+        """)
+        old.execute("INSERT INTO games VALUES (1, 'Dummy')")
+        old.execute("INSERT INTO game_metrics VALUES (1, 1, 'concurrent_players', '', '42', 't', '')")
+        old.execute("PRAGMA user_version = 2")
+        old.commit()
+        old.close()
+        conn = db.connect(path)
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(game_metrics)")}
+        assert "period" in columns
+        row = conn.execute("SELECT game_id, metric, period, value FROM game_metrics").fetchone()
+        assert (row["game_id"], row["metric"], row["period"], row["value"]) == (1, "concurrent_players", "", "42")
+        conn.close()
+
+    def test_month_windows_are_calendar_months_with_a_capped_anchor(self):
+        from game_research.metrics import month_windows
+        windows = month_windows(4, as_of="2026-12-07")
+        assert [w[0] for w in windows] == ["2026-09", "2026-10", "2026-11", "2026-12"]
+        assert windows[0][1] == "2026-09-01" and windows[0][2] == "2026-10-01"
+        assert windows[-1][2] == "2026-12-08"  # the anchor month never counts past its study date
+        # Consecutive buckets tile the range with no gaps and no overlap.
+        for (_p1, _s1, e1), (_p2, s2, _e2) in zip(windows, windows[1:]):
+            assert e1 == s2
+
+    def test_monthly_capture_stores_one_row_per_month_and_language(self, store):
+        ids = s.seed(store)
+        from game_research import metrics
+
+        def handler(url, params=None, **kwargs):
+            payload = json.loads((params or {}).get("input_json", "{}"))
+            lang = (payload.get("languages") or [""])[0]
+            start = payload.get("date_range_start")
+            month = datetime.fromtimestamp(start, tz=timezone.utc).strftime("%Y-%m")
+            return {"response": {"reviews": [], "cursor": "",
+                                 "query_summary": {"num_reviews": 0,
+                                                   "total_reviews": {"2026-11": 111, "2026-12": 222}[month]}}}
+
+        result = metrics.capture_steam_monthly(store, ids["game"], languages=("schinese",),
+                                               months=2, as_of="2026-12-07", fetch=handler)
+        assert result["requests"] == 2
+        rows = {(r["period"], r["language"]): int(r["value"]) for r in store.execute(
+            "SELECT period, language, value FROM game_metrics WHERE metric='reviews_month'")}
+        assert rows == {("2026-11", "schinese"): 111, ("2026-12", "schinese"): 222}
+
+    def test_collect_steam_as_of_moves_the_window_end(self, store):
+        ids = s.seed(store)
+        payloads: list[dict] = []
+        fetch = s.FakeFetch().route("GetAppReviews", s.steam_pages_by_language(
+            {"schinese": [s.steam_page([], cursor="")]}))
+
+        def capture(url, **kwargs):
+            payloads.append(json.loads(kwargs["params"]["input_json"]))
+            return fetch(url, **kwargs)
+
+        collect.collect_steam_reviews(store, ids["run"], ids["game"], languages=("schinese",),
+                                      window_days=90, as_of="2026-06-30", fetch=capture)
+        end = datetime.fromtimestamp(payloads[0]["date_range_end"], tz=timezone.utc)
+        assert (end.year, end.month, end.day) == (2026, 6, 30)

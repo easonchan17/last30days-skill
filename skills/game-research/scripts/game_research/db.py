@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .engine import engine_module
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS platforms (
@@ -261,10 +261,11 @@ CREATE TABLE IF NOT EXISTS game_metrics (
     game_id INTEGER NOT NULL REFERENCES games(id),
     metric TEXT NOT NULL,
     language TEXT NOT NULL DEFAULT '',
+    period TEXT NOT NULL DEFAULT '',
     value TEXT NOT NULL,
     captured_at TEXT NOT NULL,
     caveat TEXT NOT NULL DEFAULT '',
-    UNIQUE (game_id, metric, language)
+    UNIQUE (game_id, metric, language, period)
 );
 CREATE INDEX IF NOT EXISTS idx_metrics_game ON game_metrics(game_id, metric);
 """
@@ -286,11 +287,41 @@ def connect(path: Path | str) -> sqlite3.Connection:
 
 
 def migrate(conn: sqlite3.Connection) -> int:
-    """Create missing tables; return the schema version in force."""
+    """Create missing tables and step old schemas forward; return the version in force.
+
+    A v2 ``game_metrics`` table (no ``period`` column) cannot hold one row per
+    month under its old uniqueness rule, so it is rebuilt: rows are copied
+    with an empty period, and uniqueness moves to
+    ``(game_id, metric, language, period)``.
+    """
     version = int(conn.execute("PRAGMA user_version").fetchone()[0])
     if version >= SCHEMA_VERSION:
         return version
     conn.executescript(SCHEMA)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(game_metrics)")}
+    if columns and "period" not in columns:
+        conn.execute("ALTER TABLE game_metrics RENAME TO game_metrics_v2_old")
+        conn.execute(
+            """
+            CREATE TABLE game_metrics (
+                id INTEGER PRIMARY KEY,
+                game_id INTEGER NOT NULL REFERENCES games(id),
+                metric TEXT NOT NULL,
+                language TEXT NOT NULL DEFAULT '',
+                period TEXT NOT NULL DEFAULT '',
+                value TEXT NOT NULL,
+                captured_at TEXT NOT NULL,
+                caveat TEXT NOT NULL DEFAULT '',
+                UNIQUE (game_id, metric, language, period)
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO game_metrics (id, game_id, metric, language, period, value, "
+            "captured_at, caveat) SELECT id, game_id, metric, language, '', value, "
+            "captured_at, caveat FROM game_metrics_v2_old"
+        )
+        conn.execute("DROP TABLE game_metrics_v2_old")
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()
     return SCHEMA_VERSION

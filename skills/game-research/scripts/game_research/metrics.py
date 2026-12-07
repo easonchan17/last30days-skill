@@ -33,15 +33,19 @@ DEFAULT_LANGUAGES = ("schinese", "tchinese", "english")
 
 
 def record_metric(conn: sqlite3.Connection, game_id: int, metric: str, value: str,
-                  *, language: str = "", caveat: str = "") -> None:
-    """Upsert one metric row; the newest capture wins, caveats ride along."""
+                  *, language: str = "", period: str = "", caveat: str = "") -> None:
+    """Upsert one metric row; the newest capture wins, caveats ride along.
+
+    ``period`` distinguishes the same metric across time buckets (e.g.
+    ``reviews_month`` for ``2026-06``); empty for timeless metrics.
+    """
     repo.get_game(conn, game_id)
     conn.execute(
-        "INSERT INTO game_metrics (game_id, metric, language, value, captured_at, caveat) "
-        "VALUES (?, ?, ?, ?, ?, ?) "
-        "ON CONFLICT (game_id, metric, language) DO UPDATE SET "
+        "INSERT INTO game_metrics (game_id, metric, language, period, value, captured_at, caveat) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT (game_id, metric, language, period) DO UPDATE SET "
         "value = excluded.value, captured_at = excluded.captured_at, caveat = excluded.caveat",
-        (game_id, metric, language, str(value), repo.utcnow(), caveat),
+        (game_id, metric, language, period, str(value), repo.utcnow(), caveat),
     )
 
 
@@ -140,3 +144,114 @@ def capture_steam_metrics(conn: sqlite3.Connection, game_id: int, *,
 
     conn.commit()
     return {"game_id": game_id, "appid": appid, "requests": counted["n"], "recorded": recorded}
+
+
+# ---------------------------------------------------------------- monthly timeline
+
+def month_windows(months: int, as_of: str | None = None) -> list[tuple[str, str, str]]:
+    """The last ``months`` calendar months as ``(period, start_iso, end_exclusive_iso)``.
+
+    Windows are month boundaries, not rolling 30-day spans, so consecutive
+    buckets never overlap and sum to the whole range. The final month is
+    capped at ``as_of`` (or today) so it never counts beyond the study date.
+    """
+    from datetime import date
+
+    anchor = date.fromisoformat(as_of) if as_of else datetime.now(timezone.utc).date()
+    first_of_anchor = anchor.replace(day=1)
+    out: list[tuple[str, str, str]] = []
+    for offset in range(int(months) - 1, -1, -1):
+        year, month = first_of_anchor.year, first_of_anchor.month
+        total = month - 1 - offset
+        year += total // 12
+        month = total % 12 + 1
+        start = date(year, month, 1)
+        next_year, next_month = (year + 1, 1) if month == 12 else (year, month + 1)
+        end = date(next_year, next_month, 1)
+        cap = min(end, anchor + timedelta(days=1))  # never count past the anchor date
+        out.append((start.isoformat()[:7], start.isoformat(), cap.isoformat()))
+    return out
+
+
+def _month_start_ts(iso_date: str) -> int:
+    moment = datetime.fromisoformat(iso_date).replace(tzinfo=timezone.utc)
+    return int(moment.timestamp())
+
+
+def capture_steam_monthly(conn: sqlite3.Connection, game_id: int, *,
+                          languages: tuple[str, ...] = DEFAULT_LANGUAGES,
+                          months: int = 12, as_of: str | None = None,
+                          fetch: JSONFetch | None = None) -> dict[str, Any]:
+    """One probe per language per month: the exact review volume of each month.
+
+    The API's ``query_summary`` counter answers on any page, so a single
+    one-row request per (month, language) yields the full month's count.
+    Rows land as ``reviews_month`` with ``period = YYYY-MM``; months are
+    calendar months so consecutive series can be summed and compared.
+    """
+    appid = int(repo.get_game(conn, game_id)["steam_appid"] or 0)
+    if not appid:
+        raise repo.RepositoryError(f"游戏 {game_id} 没有登记 Steam AppID")
+    counted = {"n": 0}
+    real_fetch = fetch or transport.fetch_json
+
+    def fetch_counting(url: str, **kwargs: Any) -> dict[str, Any]:
+        counted["n"] += 1
+        return real_fetch(url, **kwargs)
+
+    windows = month_windows(months, as_of)
+    recorded: dict[str, dict[str, int]] = {}
+    caveat = f"仅统计语言：{','.join(languages)}；自然月，锚点 {windows[-1][2]}"
+    for period, start_iso, end_iso in windows:
+        start_ts = _month_start_ts(start_iso)
+        end_ts = _month_start_ts(end_iso)
+        for language in languages:
+            captured: dict[str, int] = {}
+
+            def fetch_capture(url: str, **kwargs: Any) -> dict[str, Any]:
+                data = fetch_counting(url, **kwargs)
+                response = data.get("response") if isinstance(data, dict) else None
+                summary = response.get("query_summary") if isinstance(response, dict) else None
+                total = summary.get("total_reviews") if isinstance(summary, dict) else None
+                if isinstance(total, int) and total >= 0:
+                    captured["total"] = total
+                return data
+
+            list(steam.iter_reviews(fetch_capture, appid, languages=(language,),
+                                    start_ts=start_ts, end_ts=end_ts,
+                                    page_size=1, max_pages=1))
+            total = captured.get("total")
+            if total is not None:
+                record_metric(conn, game_id, "reviews_month", str(total),
+                              language=language, period=period, caveat=caveat)
+                recorded.setdefault(period, {})[language] = total
+    conn.commit()
+    return {"game_id": game_id, "appid": appid, "requests": counted["n"],
+            "months": [w[0] for w in windows], "recorded": recorded}
+
+
+def render_timeline(conn: sqlite3.Connection, game_id: int, *,
+                    languages: tuple[str, ...] = DEFAULT_LANGUAGES) -> str:
+    """The stored monthly series as a compact Markdown table, oldest first."""
+    game = repo.get_game(conn, game_id)
+    label = {"schinese": "简中", "tchinese": "繁中", "english": "英文"}
+    rows = conn.execute(
+        "SELECT period, language, value, captured_at, caveat FROM game_metrics "
+        "WHERE game_id = ? AND metric = 'reviews_month' ORDER BY period", (game_id,)).fetchall()
+    out = [f"# 逐月评价量 · {game['name_official']}", ""]
+    if not rows:
+        out.append("暂无逐月数据。先运行 `metrics timeline --game <编号> --months 12`。")
+        return "\n".join(out) + "\n"
+    periods = sorted({r["period"] for r in rows})
+    per: dict[tuple[str, str], int] = {(r["period"], r["language"]): int(r["value"]) for r in rows}
+    header = "| 月份 | " + " | ".join(label.get(l, l) for l in languages) + " | 合计 |"
+    out += [header, "|---" * (len(languages) + 2) + "|"]
+    for period in periods:
+        values = [per.get((period, lang)) for lang in languages]
+        cells = " | ".join(str(v) if v is not None else "—" for v in values)
+        known = [v for v in values if v is not None]
+        total = f"{sum(known):,}" if known else "—"
+        out.append(f"| {period} | {cells} | {total} |")
+    sample = rows[0]
+    out += ["", f"统计口径：{sample['caveat'] or '三语合计'}；采集于 {sample['captured_at'][:16]}。"]
+    return "\n".join(out) + "\n"
