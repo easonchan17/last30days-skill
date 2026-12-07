@@ -374,7 +374,8 @@ def collect_keylol(conn: sqlite3.Connection, run_id: int, game_id: int, *, board
     client = client or keylol.KeylolClient()
     result = CollectResult(platform="keylol", limits=[
         "只读取游客可见的版块页与帖子页，要求登录的历史帖不采集。",
-        "楼层之间的引用按正文中的 [引用] 标记保留，不做结构化关联。",
+        "其乐当前主题的楼层回复由页面脚本加载，游客的静态页面只有楼主层；"
+        "robots.txt 禁止其加载接口，回复不采集。",
     ])
     needles = [n.strip().lower() for n in (title_filter or []) if n.strip()]
     source_id = repo.add_source(

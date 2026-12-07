@@ -233,8 +233,9 @@ def keylol_thread_html(*, gated: bool = False) -> str:
             '<td class="t_f" id="postmessage_900">[图片]<br /><br />浏览此历史内容请先登录和绑定Steam账号</td>'
             '</tr></table></div></div></div></td></tr>')
     marker = "浏览此历史内容请先登录和绑定Steam账号" if gated else ""
+    # The subject anchor as observed on a live page (2026-12-07): an <a>, not a <span>.
     return ('<html><head><meta charset="utf-8" /><title>假帖子标题 - 其乐</title></head><body>'
-            '<h1 class="ts"><span id="thread_subject">假帖子标题</span></h1>'
+            '<h1 class="ts"><a id="thread_subject" href="t101-1-1" title="假帖子标题">假帖子标题</a></h1>'
             f'<div class="alert_info">{marker}</div><table>' + posts + '</table>'
             '<div id="postlistreply"></div></body></html>')
 

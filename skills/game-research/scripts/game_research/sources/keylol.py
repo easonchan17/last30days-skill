@@ -11,6 +11,13 @@ page read to an ambient, environment or system proxy. Certificate validation
 stays on, as urllib's default. On a machine whose proxy runs in TUN/fake-IP
 mode the operating system may still route the packets, but that is the
 machine's routing, not a setting of this tool.
+
+What a guest page contains (verified against a live page, 2026-12-07): the
+opening post, with floor, author, time and text. The theme loads the other
+floors with page JavaScript from endpoints under paths robots.txt disallows,
+so replies are simply absent from the static HTML; the collector records the
+opening post only and says so. Sticky board rows carry no date, which is why
+a sticky thread's ``published_at`` can be empty.
 """
 
 from __future__ import annotations
@@ -155,7 +162,9 @@ _POST_TIME = re.compile(
     r'id="authorposton(\d+)"[^>]*>(?:发表于)?\s*(?:<span[^>]*title="([^"]+)"[^>]*>)?([^<]*)', re.S)
 _POST_AUTHOR = re.compile(r'<div class="authi">\s*<a[^>]*>(.*?)</a>', re.S)
 _POST_AUTHOR_FALLBACK = re.compile(r'<a[^>]*href="home\.php\?mod=space[^"]*"[^>]*>(.*?)</a>', re.S)
-_SUBJECT = re.compile(r'<span id="thread_subject">(.*?)</span>', re.S)
+# The subject anchor: `<span id="thread_subject">…` on some pages, an
+# `<a id="thread_subject" …>…` on others (observed 2026-12-07).
+_SUBJECT = re.compile(r'id="thread_subject"[^>]*>([^<]*)<', re.S)
 
 
 def _iso(value: str | None, with_time: bool) -> str | None:

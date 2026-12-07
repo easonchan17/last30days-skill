@@ -319,6 +319,26 @@ class TestKeylol:
             client.board_threads(251)
         assert len(fetch.calls) == 2  # the cap stops the request before it is sent
 
+    def test_parse_thread_reads_the_subject_anchor_and_only_static_floors(self):
+        """Observed on a live page (2026-12-07): the subject anchor is an ``<a>``,
+        and the theme loads reply floors with JavaScript — the static HTML holds
+        the opening post only."""
+        page = ('<html><head/><body><h1 class="ts">'
+                '<a id="thread_subject" href="t1-1-1" title="帖子标题">帖子标题</a></h1>'
+                '<table><tr><td class="pls"><div class="authi">'
+                '<a href="suid-1">Dummy Author</a></div></td>'
+                '<td class="plc"><strong><em id="postnum9"><em>1</em></em></strong>'
+                '<em id="authorposton9">发表于 <span title="2026-12-07 08:55:00">今天 08:55</span></em>'
+                '<div class="t_fsz"><table><tr><td class="t_f" id="postmessage_9">楼主正文</td>'
+                '</tr></table></div><div id="postlistreply"></div></body></html>')
+        parsed = keylol.parse_thread(page)
+        assert parsed["title"] == "帖子标题" and parsed["gated"] is False
+        assert len(parsed["posts"]) == 1
+        post = parsed["posts"][0]
+        assert (post["pid"], post["floor"], post["author"]) == (9, "1", "Dummy Author")
+        assert post["published_at"] == "2026-12-07T00:55:00Z"  # 北京时间 08:55 → UTC
+        assert post["text"] == "楼主正文"
+
     def test_failed_attempts_spend_the_request_budget(self):
         """A request that never answers still counts: only successful responses
         used to increment the counter, so a run of dead links could exceed the
