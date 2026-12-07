@@ -135,15 +135,30 @@ def collect_steam_reviews(conn: sqlite3.Connection, run_id: int, game_id: int, *
             result.limits.append(f"语言 {language} 未采集：上一语言提前结束。")
             continue
         language_count = 0
+        totals: dict[str, int] = {}
+
+        def counting_fetch(url: str, **kwargs: Any) -> dict[str, Any]:
+            """The per-language fetch: counts requests and captures the API's
+            ``query_summary`` counter, which reports how many reviews match
+            the whole filter (the exact window volume, not just the pages
+            this run fetched)."""
+            data = counted(url, **kwargs)
+            response = data.get("response") if isinstance(data, dict) else None
+            summary = response.get("query_summary") if isinstance(response, dict) else None
+            total = summary.get("total_reviews") if isinstance(summary, dict) else None
+            if isinstance(total, int) and total >= 0:
+                totals[language] = total
+            return data
+
+        counted = _Counter(fetch or transport.fetch_json, result)
         source_id = repo.add_source(
             conn, run_id, "steam", "app_reviews", game_id=game_id, external_ref=str(appid),
             url=f"https://store.steampowered.com/app/{appid}/reviews/",
             access_method=f"{STEAM_ACCESS} IUserReviewsService/GetAppReviews",
             access_limit=STEAM_LIMIT,
             notes=f"language={language}; order={order}; window_days={window_days or 'all'}")
-        counted = _Counter(fetch or transport.fetch_json, result)
         try:
-            for review in steam.iter_reviews(counted, appid, languages=(language,),
+            for review in steam.iter_reviews(counting_fetch, appid, languages=(language,),
                                              start_ts=start_ts, end_ts=end_ts, order=order,
                                              max_pages=max_pages):
                 item = steam.normalize_review(review, appid)
@@ -160,9 +175,12 @@ def collect_steam_reviews(conn: sqlite3.Connection, run_id: int, game_id: int, *
                 language_count += 1
         except transport.RateLimited:
             result.stopped = "Steam 返回 HTTP 429（匿名调用限速），本轮提前结束。"
-        except transport.FetchError as exc:
+        except (transport.FetchError, steam.SteamError) as exc:
             result.stopped = f"Steam 请求失败：{exc}"
         per_language[language] = language_count
+        if totals:
+            conn.execute("UPDATE sources SET notes = notes || ? WHERE id = ?",
+                         (f"; total_in_window={totals[language]}", source_id))
         conn.execute("UPDATE sources SET result_count = ? WHERE id = ?", (language_count, source_id))
     if per_language:
         result.limits.insert(0, "各语言获取数：" +
@@ -496,15 +514,17 @@ def collect_reddit_archive(conn: sqlite3.Connection, run_id: int, game_id: int, 
                            subreddits: list[str], enabled: bool,
                            title_filter: list[str] | None = None, max_posts: int = 25,
                            window_days: int | None = None, comments_per_post: int = 100,
+                           after: str | None = None, before: str | None = None,
                            client: reddit_archive.ArchiveClient | None = None) -> CollectResult:
     """Reddit discussions read through the Arctic Shift archive (opt-in).
 
-    Posts are searched per subreddit inside the run's window, ranked by
-    ingest-time score client-side (the archive has no hot/top lanes and
-    freezes scores, so the last few days read as 1-point stubs), and each
-    kept post's comment tree is read. Every attempt spends the run's request
-    budget; a second rate-limit refusal ends the collection, keeping what is
-    already stored.
+    Posts are searched per subreddit inside the window — the run's window by
+    default, or explicit ``after``/``before`` ISO dates for historical
+    slices — ranked by ingest-time score client-side (the archive has no
+    hot/top lanes and freezes scores, so the last few days read as 1-point
+    stubs), and each kept post's comment tree is read. Every attempt spends
+    the run's request budget; a second rate-limit refusal ends the
+    collection, keeping what is already stored.
     """
     require_opt_in("reddit", enabled)
     subreddits = [s.strip() for s in subreddits if s.strip()]
@@ -517,7 +537,10 @@ def collect_reddit_archive(conn: sqlite3.Connection, run_id: int, game_id: int, 
         "评论树的读取上限为每帖 100 条；超过部分不入库。",
         "原文以英文等社区语言保存，Reddit 不标注语言，证据的语言字段为空。",
     ])
-    after, before = _archive_window(window_days)
+    if after or before:
+        window_after, window_before = (after or None), (before or None)
+    else:
+        window_after, window_before = _archive_window(window_days)
     needles = [n.strip().lower() for n in (title_filter or []) if n.strip()]
     source_id = repo.add_source(
         conn, run_id, "reddit", "archive_search", game_id=game_id,
@@ -525,14 +548,15 @@ def collect_reddit_archive(conn: sqlite3.Connection, run_id: int, game_id: int, 
         url=f"https://www.reddit.com/r/{subreddits[0]}/",
         access_method=f"{ARCHIVE_ACCESS} posts/search + comments/tree",
         access_limit=ARCHIVE_LIMIT,
-        notes=(f"subreddits={','.join(subreddits)}; window={after or '不限'}..{before or '今天'}; "
+        notes=(f"subreddits={','.join(subreddits)}; window={window_after or '不限'}..{window_before or '今天'}; "
                f"title_filter={','.join(needles) if needles else '无'}"))
     picked: list[dict[str, Any]] = []
     try:
         for subreddit in subreddits:
             if len(picked) >= max(0, int(max_posts)):
                 break
-            for row in cli.search_posts(subreddit=subreddit, after=after, before=before,
+            for row in cli.search_posts(subreddit=subreddit, after=window_after,
+                                        before=window_before,
                                         limit=reddit_archive.SEARCH_PAGE):
                 if len(picked) >= int(max_posts):
                     break

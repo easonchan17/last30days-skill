@@ -38,7 +38,6 @@ SEARCH_URL = f"{API_BASE}/posts/search"
 TREE_URL = f"{API_BASE}/comments/tree"
 
 POST_FIELDS = "id,subreddit,title,selftext,score,num_comments,created_utc,author"
-COMMENT_FIELDS = "id,parent_id,link_id,body,score,created_utc,author"
 
 REQUEST_SPACING_SECONDS = 10.0
 BACKOFF_SECONDS = 30.0
@@ -77,9 +76,12 @@ class ArchiveClient:
     """Paced reader; one instance per collection run.
 
     Every attempt — refused, throttled or failed — spends the run's request
-    budget, like the 其乐 client. A 422 (or an ``error`` body saying the
-    archive is busy) costs one 30-second pause and one retry; the second
-    refusal ends the run instead of hammering a volunteer service.
+    budget, like the 其乐 client. The first request waits ``min_interval``
+    before it is sent (a cold start: a previous process's last request may
+    still be inside the archive's rate window; in-process spacing is the
+    transport limiter's job). A 422 (or an ``error`` body saying the archive
+    is busy) costs one 30-second pause and one retry; the second refusal ends
+    the run instead of hammering a volunteer service.
     """
 
     def __init__(self, *, fetch: JSONFetch | None = None,
@@ -91,10 +93,14 @@ class ArchiveClient:
         self.min_interval = float(min_interval)
         self.max_requests = int(max_requests)
         self.requests = 0
+        self._first_request = True
 
     def _get(self, url: str, params: dict[str, Any]) -> dict[str, Any]:
         if self.requests >= self.max_requests:
             raise ArchiveError(f"已达到本次运行的请求上限（{self.max_requests} 次），已停止。")
+        if self._first_request and self.min_interval > 0:
+            self.sleep(self.min_interval)
+        self._first_request = False
         self.requests += 1
         for attempt in (1, 2):
             if attempt == 2:
@@ -142,14 +148,39 @@ class ArchiveClient:
         return [row for row in rows if isinstance(row, dict) and row.get("id")]
 
     def comment_tree(self, link_id: str, *, limit: int = 100) -> list[dict[str, Any]]:
-        """The comment rows of one post, flattened; the store rebuilds the tree."""
-        params = {"link_id": link_id, "limit": max(1, min(int(limit), 500)),
-                  "fields": COMMENT_FIELDS}
+        """The comment rows of one post, flattened; the store rebuilds the tree.
+
+        The endpoint wants the Reddit-shaped id (``t3_`` prefix) and answers
+        with a nested tree (each comment under ``kind: "t1"`` with replies
+        nested below); flattening keeps parents before their replies so the
+        store can link every reply to a parent it has already seen.
+        """
+        params = {"link_id": f"t3_{str(link_id).removeprefix('t3_')}",
+                  "limit": max(1, min(int(limit), 500))}
         data = self._get(TREE_URL, params)
-        rows = data.get("data") if isinstance(data, dict) else None
-        if not isinstance(rows, list):
+        nodes = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(nodes, list):
             raise ArchiveError("存档评论树返回了无法识别的结构")
-        return [row for row in rows if isinstance(row, dict) and row.get("id")]
+        return _flatten_tree(nodes)
+
+
+def _flatten_tree(nodes: Any) -> list[dict[str, Any]]:
+    """Every comment of a Reddit-shaped nested tree, parents before replies."""
+    rows: list[dict[str, Any]] = []
+    stack = list(reversed(nodes)) if isinstance(nodes, list) else []
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, dict) or node.get("kind") != "t1":
+            continue
+        data = node.get("data")
+        if not isinstance(data, dict) or not data.get("id"):
+            continue
+        rows.append(data)
+        replies = data.get("replies")
+        children = (replies.get("data") or {}).get("children") if isinstance(replies, dict) else None
+        if isinstance(children, list) and children:
+            stack.extend(reversed(children))
+    return rows
 
 
 def _default_sleep(seconds: float) -> None:

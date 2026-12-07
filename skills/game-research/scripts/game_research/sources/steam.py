@@ -29,8 +29,10 @@ class SteamError(RuntimeError):
 
 def _reviews_response(data: dict[str, Any]) -> dict[str, Any]:
     response = data.get("response") if isinstance(data, dict) else None
-    if not isinstance(response, dict) or "reviews" not in response:
+    if not isinstance(response, dict):
         raise SteamError(f"Steam 评价接口返回了无法识别的结构（顶层字段：{sorted(data)[:6] if isinstance(data, dict) else type(data).__name__}）")
+    # With a date filter and zero matches Steam answers {"response": {}} —
+    # an empty page, not an error.
     return response
 
 

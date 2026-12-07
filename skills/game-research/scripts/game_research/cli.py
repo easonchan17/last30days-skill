@@ -202,6 +202,8 @@ def build_parser() -> argparse.ArgumentParser:
                             help="标题须包含的词，可重复")
     reddit_cmd.add_argument("--max-posts", type=int, default=25)
     reddit_cmd.add_argument("--comments-per-post", type=int, default=100)
+    reddit_cmd.add_argument("--after", help="历史分片用：窗口起点 YYYY-MM-DD（默认取任务窗口）")
+    reddit_cmd.add_argument("--before", help="历史分片用：窗口终点 YYYY-MM-DD（默认取今天）")
 
     forum = action("collect", "keylol", help="采集其乐帖子（需显式开启）")
     _collector(forum)
@@ -272,8 +274,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return _dispatch(args, settings)
     except (PlatformNotAllowed, InvalidQuery, manual.EntryError, repo.RepositoryError, ValueError,
-            FetchError, youtube.YouTubeError, keylol.KeylolError, EngineUnavailable,
-            PermissionError, OSError, sqlite3.Error) as exc:
+            FetchError, youtube.YouTubeError, keylol.KeylolError, steam.SteamError,
+            EngineUnavailable, PermissionError, OSError, sqlite3.Error) as exc:
         sys.stderr.write(f"错误：{config.redact(str(exc), settings.secrets)}\n")
         return 2
 
@@ -383,7 +385,8 @@ def _run_command(args: argparse.Namespace, settings: config.Settings,
             conn, args.run_id, args.game, subreddits=args.subreddit,
             enabled=settings.reddit_archive_enabled, title_filter=args.title_filter or None,
             max_posts=args.max_posts, window_days=_resolve_window(conn, args),
-            comments_per_post=args.comments_per_post))
+            comments_per_post=args.comments_per_post,
+            after=args.after, before=args.before))
     elif command == "collect keylol":
         _print_result(collect.collect_keylol(
             conn, args.run_id, args.game, board_ids=args.board, enabled=settings.keylol_enabled,

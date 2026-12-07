@@ -66,6 +66,9 @@ class TestSteam:
         assert [int(src["result_count"]) for src in sources] == [3, 0]
         assert all(src["completeness"] == "full" for src in sources)
         assert "schinese 3" in result.limits[0] and "tchinese 0" in result.limits[0]
+        # The API's filter-total lands in the source notes: the exact window
+        # volume even when the run only pages through part of it.
+        assert "total_in_window=900" in sources[0]["notes"]
 
     def test_rate_limit_keeps_what_was_collected_and_reports_partial(self, store):
         ids = s.seed(store)
@@ -435,6 +438,7 @@ class TestRedditArchive:
 
     def _client(self, fetch, sleeps=None, **kwargs):
         sleeps = sleeps if sleeps is not None else []
+        kwargs.setdefault("min_interval", 0)  # cold-start spacing is tested separately
         return reddit_archive.ArchiveClient(fetch=fetch, sleep=sleeps.append, **kwargs)
 
     @staticmethod
@@ -446,6 +450,23 @@ class TestRedditArchive:
     def _comment(cid="d1", *, parent="t3_abc123", body=" 第一条评论 "):
         return {"id": cid, "parent_id": parent, "link_id": "t3_abc123", "body": body,
                 "score": 5, "created_utc": 1796000100, "author": "other_user"}
+
+    @staticmethod
+    def _tree(rows):
+        """A Reddit-shaped nested comment tree built from flat rows."""
+        tops, children = [], {}
+        for row in rows:
+            parent = row.get("parent_id") or ""
+            (tops if parent.startswith("t3_") else children.setdefault(parent[3:], [])).append(row)
+
+        def node(row):
+            data = dict(row)
+            kids = children.get(row["id"])
+            if kids:
+                data["replies"] = {"data": {"children": [node(kid) for kid in kids]}}
+            return {"kind": "t1", "data": data}
+
+        return {"data": [node(top) for top in tops]}
 
     def test_search_sends_the_window_and_normalizes_the_post(self, store):
         ids = s.seed(store)
@@ -503,6 +524,22 @@ class TestRedditArchive:
         assert result.threads == 1 and result.comments == 0  # the post stays, its comments do not
         assert result.completeness == "partial" and "限速" in result.stopped
 
+    def test_the_tree_request_sends_the_reddit_shaped_id_without_fields(self):
+        fetch = s.FakeFetch().route("comments/tree", self._tree([self._comment("d1")]))
+        self._client(fetch).comment_tree("abc123")
+        call = fetch.calls[0]
+        assert call["url"] == reddit_archive.TREE_URL
+        assert call["params"]["link_id"] == "t3_abc123"  # the endpoint refuses the bare id
+        assert "fields" not in call["params"] and call["params"]["limit"] == 100
+
+    def test_the_nested_tree_flattens_parents_before_replies(self):
+        comments = [self._comment("d1"),
+                    self._comment("d2", parent="t1_d1", body=" 楼中楼 "),
+                    self._comment("d3", parent="t1_d2", body=" 再嵌一层 ")]
+        fetch = s.FakeFetch().route("comments/tree", self._tree(comments))
+        rows = self._client(fetch).comment_tree("abc123")
+        assert [row["id"] for row in rows] == ["d1", "d2", "d3"]
+
     def test_the_request_cap_counts_every_attempt_including_failed_ones(self, store):
         ids = s.seed(store)
         fetch = s.FakeFetch().route("posts/search", {"data": [self._post()]})
@@ -513,11 +550,18 @@ class TestRedditArchive:
         assert client.requests == 1
         assert result.threads == 1 and "请求上限" in result.stopped
 
+    def test_the_first_request_waits_the_cold_start_interval(self):
+        sleeps: list[float] = []
+        fetch = s.FakeFetch().route("posts/search", {"data": []})
+        client = reddit_archive.ArchiveClient(fetch=fetch, sleep=sleeps.append, min_interval=7)
+        client.search_posts(subreddit="Sub", after="2025-12-07")
+        assert sleeps == [7.0]  # one cold start, nothing between requests (transport paces those)
+
     def test_the_collector_stores_threads_comments_and_reply_relations(self, store):
         ids = s.seed(store)
         comments = [self._comment("d1"), self._comment("d2", parent="t1_d1", body=" 楼中楼 ")]
         fetch = (s.FakeFetch().route("posts/search", {"data": [self._post()]})
-                 .route("comments/tree", {"data": comments}))
+                 .route("comments/tree", self._tree(comments)))
         client = self._client(fetch)
         result = collect.collect_reddit_archive(store, ids["run"], ids["game"],
                                                 subreddits=["StardewValley"], enabled=True,
@@ -543,7 +587,7 @@ class TestRedditArchive:
                                            subreddits=["StardewValley"], enabled=False)
         posts = [self._post(), self._post("zzz999", title=" 无关的帖子 ")]
         fetch = (s.FakeFetch().route("posts/search", {"data": posts})
-                 .route("comments/tree", {"data": []}))
+                 .route("comments/tree", self._tree([])))
         client = self._client(fetch)
         result = collect.collect_reddit_archive(store, ids["run"], ids["game"],
                                                 subreddits=["StardewValley"], enabled=True,
@@ -551,6 +595,22 @@ class TestRedditArchive:
                                                 client=client)
         assert result.threads == 1
         assert store.execute("SELECT external_id FROM threads").fetchone()["external_id"] == "abc123"
+
+    def test_explicit_after_and_before_slice_a_historical_window(self, store):
+        ids = s.seed(store)
+        fetch = (s.FakeFetch().route("posts/search", {"data": [self._post()]})
+                 .route("comments/tree", self._tree([])))
+        client = self._client(fetch)
+        result = collect.collect_reddit_archive(store, ids["run"], ids["game"],
+                                                subreddits=["StardewValley"], enabled=True,
+                                                window_days=365,  # explicit dates win
+                                                after="2026-01-01", before="2026-04-01",
+                                                client=client)
+        assert result.threads == 1
+        call = fetch.calls[0]
+        assert call["params"]["after"] == "2026-01-01" and call["params"]["before"] == "2026-04-01"
+        source = store.execute("SELECT notes FROM sources WHERE platform_key='reddit'").fetchone()
+        assert "window=2026-01-01..2026-04-01" in source["notes"]
 
 
 class _Headers:
