@@ -831,3 +831,69 @@ class TestCatalog:
         metrics.record_metric(store, ids["game"], "reviews_lifetime", "12345", language="en")
         text = catalog.render_list(store, category_key="farming_life_sim")
         assert "研究对象" in text and "Dummy Farm Game" in text and "12,345" in text
+
+
+class TestYoutubeHeat:
+    """The view-count sampling lane: raw per-video facts, budgeted searches."""
+
+    @staticmethod
+    def _yt_fetch(videos):
+        """videos: {video_id: (title, views)}; one search page, then details."""
+        def handler(url, params=None, **kwargs):
+            if url.endswith("/search"):
+                ids = list(videos)[: (params or {}).get("maxResults", 10)]
+                return {"items": [{"id": {"videoId": vid},
+                                   "snippet": {"title": videos[vid][0], "description": "",
+                                               "publishedAt": "2026-05-01T00:00:00Z",
+                                               "channelId": "ch1",
+                                               "channelTitle": f"channel-{vid}"}}
+                                  for vid in ids],
+                        "pageInfo": {"totalResults": len(ids)}}
+            if url.endswith("/videos"):
+                wanted = (params or {}).get("id", "").split(",")
+                return {"items": [{"id": vid,
+                                   "snippet": {"title": videos[vid][0], "description": "",
+                                               "publishedAt": "2026-05-01T00:00:00Z",
+                                               "channelId": "ch1", "channelTitle": f"channel-{vid}"},
+                                   "statistics": {"viewCount": str(videos[vid][1]),
+                                                  "likeCount": "10", "commentCount": "2"}}
+                                  for vid in wanted if vid in videos]}
+            raise AssertionError(f"unexpected url {url}")
+        return handler
+
+    def test_capture_stores_raw_per_video_rows_and_counts_budget(self, store, isolated_env):
+        ids = s.seed(store)
+        from game_research import metrics, repository as repo
+        store.execute("INSERT INTO api_usage (day, resource, count) VALUES (date('now'), 'youtube.search', 0)")
+        result = metrics.capture_youtube_heat(
+            store, ids["game"], terms=["dummy gameplay"], api_key=s.DUMMY_KEY,
+            window_days=365, lang="en", videos_per_query=10, search_budget=80,
+            fetch=self._yt_fetch({"vidA": ("Big video", 1_500_000), "vidB": ("Small", 200)}))
+        assert result["searches"] == 1 and result["videos"] == 2
+        rows = {r["video_id"]: dict(r) for r in store.execute("SELECT * FROM yt_videos")}
+        assert rows["vidA"]["view_count"] == 1_500_000
+        assert rows["vidA"]["query_term"] == "dummy gameplay"
+        assert repo.api_usage_today(store, "youtube.search") == 1
+
+    def test_a_spent_budget_stops_searching_before_it_starts(self, store, isolated_env):
+        ids = s.seed(store)
+        from game_research import metrics, repository as repo
+        store.execute("INSERT INTO api_usage (day, resource, count) VALUES (date('now'), 'youtube.search', 80)")
+        result = metrics.capture_youtube_heat(
+            store, ids["game"], terms=["a", "b"], api_key=s.DUMMY_KEY,
+            window_days=365, search_budget=80, fetch=self._yt_fetch({}))
+        assert result["searches"] == 0 and result["videos"] == 0
+
+    def test_render_shows_sampled_sum_with_the_caveat_and_never_stores_it(self, store, isolated_env):
+        ids = s.seed(store)
+        from game_research import metrics
+        metrics.capture_youtube_heat(
+            store, ids["game"], terms=["dummy gameplay"], api_key=s.DUMMY_KEY,
+            window_days=365, fetch=self._yt_fetch({"vidA": ("Big video", 1_500_000),
+                                                   "vidB": ("Small", 200)}))
+        text = metrics.render_youtube_heat(store)
+        assert "1,500,000" in text and "1,500,200" in text  # sampled sum rendered
+        assert "派生指标" in text
+        stored = store.execute("SELECT COUNT(*) AS n FROM game_metrics "
+                               "WHERE metric LIKE 'yt%'").fetchone()["n"]
+        assert stored == 0  # aggregates are computed at render time, never persisted

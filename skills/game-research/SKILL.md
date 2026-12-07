@@ -94,6 +94,8 @@ python3 -m game_research heat 2
 
 `metrics timeline --game N --months 12` 按自然月逐月探测评价量（每月每语言 1 个请求），渲染逐月表——两次研究对比、识别热度拐点用它。采集类命令（`collect steam` / `collect youtube`）支持 `--as-of YYYY-MM-DD` 把窗口终点挪到历史日期，用来重采某个历史区间的讨论。
 
+`metrics youtube --game N --terms "…"` 是 YouTube 播放量采样通道：`order=viewCount` 搜窗口内发布的高播放视频，逐条存原始数据（播放/点赞/评论/频道），渲染时现算采样合计。窗口筛的是发布时间，播放数是累计值；合计是派生指标、量级参考，不代表全部视频的播放量（YouTube 条款限制派生指标——此通道经用户 2026-12-07 决定接入，约束已写死在实现里）。搜索消耗每日预算。
+
 ### 第 3 步：生成研究问题
 
 按研究方法第 3 节，为每款游戏写出十个研究维度上的问题，写入 JSON 文件后登记：

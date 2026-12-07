@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .engine import engine_module
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS platforms (
@@ -269,6 +269,22 @@ CREATE TABLE IF NOT EXISTS game_metrics (
     UNIQUE (game_id, metric, language, period)
 );
 CREATE INDEX IF NOT EXISTS idx_metrics_game ON game_metrics(game_id, metric);
+
+CREATE TABLE IF NOT EXISTS yt_videos (
+    id INTEGER PRIMARY KEY,
+    game_id INTEGER NOT NULL REFERENCES games(id),
+    video_id TEXT NOT NULL,
+    query_term TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    channel_title TEXT NOT NULL DEFAULT '',
+    published_at TEXT,
+    view_count INTEGER,
+    like_count INTEGER,
+    comment_count INTEGER,
+    captured_at TEXT NOT NULL,
+    UNIQUE (game_id, video_id)
+);
+CREATE INDEX IF NOT EXISTS idx_yt_videos_game ON yt_videos(game_id);
 """
 
 

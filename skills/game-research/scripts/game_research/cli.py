@@ -264,6 +264,16 @@ def build_parser() -> argparse.ArgumentParser:
     timeline.add_argument("--render-only", action="store_true",
                           help="不发起请求，只渲染已存的逐月数据")
 
+    ytheat = action("metrics", "youtube", help="YouTube 播放量采样：窗口内高播放视频的原始数据")
+    ytheat.add_argument("--game", type=int, required=True)
+    ytheat.add_argument("--terms", required=True, help="搜索词，逗号分隔（用 order=viewCount 搜索）")
+    ytheat.add_argument("--lang", choices=("en", "zh-CN", "zh-TW"), help="限定语言/地区")
+    ytheat.add_argument("--window-days", type=int, default=365)
+    ytheat.add_argument("--as-of", help="历史锚点 YYYY-MM-DD")
+    ytheat.add_argument("--videos-per-query", type=int, default=10)
+    ytheat.add_argument("--search-budget", type=int, default=None, help="今日搜索预算（默认取全局配置）")
+    ytheat.add_argument("--render-only", action="store_true", help="不发起请求，只渲染已存采样")
+
     heat_cmd = sub.add_parser("heat", help="输出类目热度榜（离线，读取已采集的指标）")
     heat_cmd.add_argument("run_id", type=int, nargs="?", default=None,
                           help="研究任务编号；给了就只排该任务附带的游戏")
@@ -468,6 +478,16 @@ def _run_command(args: argparse.Namespace, settings: config.Settings,
                 months=args.months, as_of=args.as_of)
         sys.stdout.write(metrics.render_timeline(conn, args.game,
                                                  languages=tuple(_csv(args.languages))))
+    elif command == "metrics youtube":
+        if not args.render_only:
+            result = metrics.capture_youtube_heat(
+                conn, args.game, terms=_csv(args.terms), api_key=settings.youtube_api_key,
+                window_days=args.window_days, as_of=args.as_of, lang=args.lang,
+                videos_per_query=args.videos_per_query,
+                search_budget=args.search_budget if args.search_budget is not None
+                else settings.youtube_search_budget)
+            _emit(result)
+        sys.stdout.write(metrics.render_youtube_heat(conn, game_ids=[args.game]))
     elif command == "heat":
         game_ids = args.game or None
         if args.run_id is not None and not args.game:
