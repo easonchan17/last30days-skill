@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .engine import engine_module
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS platforms (
@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS games (
     names_json TEXT NOT NULL DEFAULT '{}',
     steam_appid INTEGER,
     selection_reason TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'adopted' CHECK (status IN ('adopted', 'candidate', 'excluded')),
     created_at TEXT NOT NULL,
     UNIQUE (category_id, name_official)
 );
@@ -322,6 +323,9 @@ def migrate(conn: sqlite3.Connection) -> int:
             "captured_at, caveat FROM game_metrics_v2_old"
         )
         conn.execute("DROP TABLE game_metrics_v2_old")
+    game_columns = {row[1] for row in conn.execute("PRAGMA table_info(games)")}
+    if game_columns and "status" not in game_columns:
+        conn.execute("ALTER TABLE games ADD COLUMN status TEXT NOT NULL DEFAULT 'adopted'")
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()
     return SCHEMA_VERSION

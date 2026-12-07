@@ -759,3 +759,75 @@ class TestMonthlyTimeline:
                                       window_days=90, as_of="2026-06-30", fetch=capture)
         end = datetime.fromtimestamp(payloads[0]["date_range_end"], tz=timezone.utc)
         assert (end.year, end.month, end.day) == (2026, 6, 30)
+
+
+class TestCatalog:
+    """Category inventory: search, staging imports and status flips."""
+
+    @staticmethod
+    def _search_fetch(by_term):
+        def handler(url, params=None, **kwargs):
+            term = (params or {}).get("term", "")
+            items = by_term.get(term, [])
+            return {"items": [{"id": i["appid"], "name": i["name"],
+                               "price": {"final": 1999, "currency": "USD"}} for i in items]}
+        return handler
+
+    def test_search_dedupes_across_terms_and_flags_dlc_shaped_names(self):
+        from game_research import catalog
+        fetch = self._search_fetch({
+            "farm": [{"appid": 1, "name": "Dummy Farm"}, {"appid": 2, "name": "Dummy Farm OST"}],
+            "farming": [{"appid": 1, "name": "Dummy Farm"}, {"appid": 3, "name": "Another"}]})
+        result = catalog.search(terms=["farm", "farming"], fetch=fetch)
+        assert result["count"] == 3
+        by_id = {item["appid"]: item for item in result["items"]}
+        assert by_id[1]["matched"] == ["farm", "farming"]  # matched both terms, ranked first
+        assert by_id[2]["suspect"] is True and by_id[1]["suspect"] is False
+
+    def test_import_stages_candidates_and_never_demotes_adopted(self, store):
+        ids = s.seed(store)
+        from game_research import catalog
+
+        def fetch(url, params=None, **kwargs):
+            appid = (params or {}).get("appids")
+            if str(appid) == "777":
+                return {"777": {"success": True, "data": {"name": "New Candidate", "type": "game",
+                                                          "release_date": {"date": "2026 年 3 月 1 日"},
+                                                          "recommendations": {"total": 10}}}}
+            if str(appid) == "888":
+                return {"888": {"success": True, "data": {"name": "Some OST", "type": "music",
+                                                          "release_date": {"date": "2026"},
+                                                          "recommendations": {"total": 0}}}}
+            if str(appid) == str(s.STEAM_APPID):
+                return {"413150": {"success": True, "data": {"name": "Dummy Farm Game", "type": "game",
+                                                             "release_date": {"date": "2016"},
+                                                             "recommendations": {"total": 900}}}}
+            return {str(appid): {"success": False}}
+
+        result = catalog.import_candidates(store, "farming_life_sim",
+                                           [{"appid": 777}, {"appid": 888},
+                                            {"appid": s.STEAM_APPID}], fetch=fetch)
+        by_appid = {item["appid"]: item for item in result["imported"]}
+        assert by_appid[777]["status"] == "candidate"
+        assert by_appid[888]["status"] == "skipped"  # music, not a game
+        assert by_appid[s.STEAM_APPID]["status"] == "adopted"  # existing adopted stays adopted
+        row = store.execute("SELECT status FROM games WHERE steam_appid = 777").fetchone()
+        assert row["status"] == "candidate"
+        release = store.execute("SELECT value FROM game_metrics WHERE metric='release_date' "
+                                "AND game_id = ?", (by_appid[777]["game_id"],)).fetchone()
+        assert release["value"] == "2026-03-01"
+
+    def test_promote_and_drop_flip_the_status(self, store):
+        ids = s.seed(store)
+        from game_research import catalog
+        assert catalog.set_status(store, ids["game"], "excluded", reason="不在窗口内") == "excluded"
+        assert store.execute("SELECT status, selection_reason FROM games WHERE id=?",
+                             (ids["game"],)).fetchone()["status"] == "excluded"
+        assert catalog.set_status(store, ids["game"], "adopted") == "adopted"
+
+    def test_list_renders_status_and_lifetime_totals(self, store):
+        ids = s.seed(store)
+        from game_research import catalog, metrics
+        metrics.record_metric(store, ids["game"], "reviews_lifetime", "12345", language="en")
+        text = catalog.render_list(store, category_key="farming_life_sim")
+        assert "研究对象" in text and "Dummy Farm Game" in text and "12,345" in text

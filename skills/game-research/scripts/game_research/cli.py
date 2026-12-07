@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import __version__, collect, config, heat, lexicon, metrics, report, repository as repo, retention
+from . import __version__, catalog, collect, config, heat, lexicon, metrics, report, repository as repo, retention
 from . import evidence as manual, transport
 from .engine import EngineUnavailable
 from .queries import DIMENSIONS, InvalidQuery
@@ -43,7 +43,7 @@ _GROUP_HELP = {
     "category": "登记游戏类型", "game": "登记代表游戏", "run": "研究任务", "question": "研究问题",
     "query": "多语言搜索词", "collect": "采集", "steam": "查询", "evidence": "证据",
     "translate": "翻译", "tag": "证据标签", "finding": "研究发现", "sync": "复核与留存",
-    "metrics": "类目指标",
+    "metrics": "类目指标", "catalog": "类目成员",
 }
 
 
@@ -270,6 +270,24 @@ def build_parser() -> argparse.ArgumentParser:
     heat_cmd.add_argument("--window-days", type=int, default=365)
     heat_cmd.add_argument("--game", type=int, action="append", default=[], help="只排这些游戏编号，可重复")
 
+    csearch = action("catalog", "search", help="商店关键词搜索，枚举类目候选（结果含 DLC 等噪音，人工过滤）")
+    csearch.add_argument("--terms", required=True, help="关键词，逗号分隔（中英文都可以给）")
+    csearch.add_argument("--cc", default="US", help="商店区域代码，默认 US")
+    csearch.add_argument("--limit", type=int, default=25, help="每个关键词最多取几条")
+
+    cimport = action("catalog", "import", help="批量登记候选（自动核实商店名称与上线日期）")
+    cimport.add_argument("--category", required=True, help="类目标识")
+    _json_arg(cimport)
+
+    cpromote = action("catalog", "promote", help="把候选升格为研究对象")
+    cpromote.add_argument("--game", type=int, required=True)
+    cpromote.add_argument("--reason", help="入选理由")
+    cdrop = action("catalog", "drop", help="把候选或研究对象标记为排除")
+    cdrop.add_argument("--game", type=int, required=True)
+    cdrop.add_argument("--reason", help="排除理由")
+    clist = action("catalog", "list", help="类目成员清单（状态/上线/累计评价）")
+    clist.add_argument("--category", help="只看这个类目")
+
     for name, help_text in (("youtube", "复核 YouTube 证据并清除已删除内容"),
                             ("keylol", "复核其乐帖子并清除已删除内容")):
         sync = action("sync", name, help=help_text)
@@ -456,6 +474,20 @@ def _run_command(args: argparse.Namespace, settings: config.Settings,
             game_ids = [int(r["game_id"]) for r in conn.execute(
                 "SELECT game_id FROM run_games WHERE run_id = ?", (args.run_id,))]
         sys.stdout.write(heat.render(conn, window_days=args.window_days, game_ids=game_ids))
+    elif command == "catalog search":
+        sys.stdout.write(catalog.render_search(catalog.search(
+            terms=_csv(args.terms), cc=args.cc, limit_per_term=args.limit)))
+    elif command == "catalog import":
+        _emit(catalog.import_candidates(conn, args.category,
+                                        _batch(args.json, []), fetch=transport.fetch_json))
+    elif command == "catalog promote":
+        catalog.set_status(conn, args.game, "adopted", reason=args.reason or "")
+        print(f"游戏 #{args.game} 已升格为研究对象。")
+    elif command == "catalog drop":
+        catalog.set_status(conn, args.game, "excluded", reason=args.reason or "")
+        print(f"游戏 #{args.game} 已标记为排除。")
+    elif command == "catalog list":
+        sys.stdout.write(catalog.render_list(conn, category_key=args.category))
     elif command == "sync youtube":
         _emit(retention.sync_youtube(conn, settings.youtube_api_key,
                                      older_than_days=args.older_than_days, limit=args.limit))

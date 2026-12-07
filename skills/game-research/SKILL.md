@@ -64,7 +64,18 @@ python3 -m game_research category add --key farming_life_sim --name "农场生�
 
 ### 第 2 步：选择代表游戏
 
-按研究方法第 2 节逐款说明入选理由，并登记正式名称、别名、缩写、当地语言名称和玩家常用叫法。Steam AppID 可以用宿主的网页搜索查找，或用 `steam info` 核对。登记后把游戏加入研究任务：
+先广度盘点，再深读入选。`catalog search` 用商店关键词枚举候选（结果含 DLC、原声等噪音，名字带 ⚠ 的要人工判断）；`catalog import` 批量登记为候选并自动核实商店名称与上线日期；`metrics steam` 逐个量指标后用 `heat` 排榜；最后只把值得深读的 `catalog promote` 为研究对象。状态标记在热度榜上：研究对象 / 候选 / 已排除。
+
+```bash
+python3 -m game_research catalog search --terms "farm sim,farming,农场"
+python3 -m game_research catalog import --category farming_life_sim --json candidates.json
+python3 -m game_research metrics steam --game 7
+python3 -m game_research heat
+python3 -m game_research catalog list --category farming_life_sim
+python3 -m game_research catalog promote --game 7 --reason "…"
+```
+
+需要完整研究（别名、缩写、当地语言名称、玩家叫法）的游戏用 `game add` 登记或补充，并把游戏加入研究任务：
 
 ```bash
 python3 -m game_research steam info --appid 413150

@@ -16,6 +16,33 @@ NEWS_URL = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/"
 # Official host, but the endpoint is not in Valve's documentation; it is only
 # used by the optional ``steam info`` command and may stop working without notice.
 APP_DETAILS_URL = "https://store.steampowered.com/api/appdetails"
+# The store's keyword search: also on the official host and undocumented like
+# appdetails; used by ``catalog search`` to enumerate category candidates.
+STORE_SEARCH_URL = "https://store.steampowered.com/api/storesearch/"
+
+
+def store_search(fetch: Fetch, term: str, *, cc: str = "US", language: str = "english",
+                 limit: int = 25) -> list[dict[str, Any]]:
+    """Keyword search over the store: ``[{appid, name, price_final}]``.
+
+    A discovery aid only: the results include DLC, soundtracks and unrelated
+    name matches, and the analyst decides what belongs to the category. The
+    endpoint is the same undocumented-but-official one as appdetails.
+    """
+    data = fetch(STORE_SEARCH_URL, params={"term": term, "cc": cc.upper(), "l": language})
+    items = data.get("items") if isinstance(data, dict) else None
+    out: list[dict[str, Any]] = []
+    for item in (items or [])[: max(0, int(limit))]:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        price = item.get("price") if isinstance(item.get("price"), dict) else {}
+        out.append({
+            "appid": int(item["id"]),
+            "name": str(item.get("name") or ""),
+            "price_final": price.get("final"),
+            "currency": price.get("currency"),
+        })
+    return out
 
 # Documented: "num_per_page ... Defaults to 20, max 100."
 MAX_PAGE_SIZE = 100

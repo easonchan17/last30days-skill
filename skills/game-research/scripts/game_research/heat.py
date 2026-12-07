@@ -81,6 +81,7 @@ def heat_rows(conn: sqlite3.Connection, *, window_days: int = 365,
         rows.append({
             "game_id": game_id,
             "name": game["name_official"],
+            "status": str(game["status"]) if "status" in game.keys() else "adopted",
             "release_date": release["value"] if release else "未采集",
             "lifetime": lifetime,
             "window": window,
@@ -104,13 +105,15 @@ def render(conn: sqlite3.Connection, *, window_days: int = 365,
     if not rows:
         out.append("暂无指标。先运行 `metrics steam --game <编号>` 采集。")
         return "\n".join(out) + "\n"
-    out += ["| 排名 | 游戏 | 上线 | 累计评价 | 近一年评价 | 此刻在线 | 用户量估算 | 规模/势头 | 口碑 |",
-            "|---|---|---|---|---|---|---|---|---|"]
+    out += ["| 排名 | 游戏 | 状态 | 上线 | 累计评价 | 近一年评价 | 此刻在线 | 用户量估算 | 规模/势头 | 口碑 |",
+            "|---|---|---|---|---|---|---|---|---|---|"]
+    status_label = {"adopted": "研究对象", "candidate": "候选", "excluded": "已排除"}
     for rank, r in enumerate(rows, 1):
         estimate = (f"{r['lifetime'] * ESTIMATE_LOW:,} ~ {r['lifetime'] * ESTIMATE_HIGH:,}"
                     if r["lifetime"] else "—")
         out.append(
-            f"| {rank} | {r['name']} | {r['release_date']} | {r['lifetime']:,} | "
+            f"| {rank} | {r['name']} | {status_label.get(r['status'], r['status'])} | "
+            f"{r['release_date']} | {r['lifetime']:,} | "
             f"{r['window']:,} | {r['players'] or '—'} | {estimate} | "
             f"{_scale_tier(r['lifetime'])} / {_momentum_tier(r['window'])} | "
             f"{_positivity_tier(r['rated'], r['positivity'])}"
