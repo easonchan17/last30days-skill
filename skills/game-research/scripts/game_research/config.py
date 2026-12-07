@@ -15,6 +15,11 @@ Environment variables
     Google API key for the YouTube Data API v3. Never logged, never stored in the database.
 ``GAME_RESEARCH_ENABLE_KEYLOL``
     ``1`` opts in to the anonymous 其乐 source.
+``GAME_RESEARCH_ENABLE_REDDIT_ARCHIVE``
+    ``1`` opts in to reading Reddit discussions through the Arctic Shift
+    public archive (a third-party volunteer project; Reddit deems research
+    use of unauthorized third-party tools a policy violation — documented
+    in PHASE1_AUDIT.md §17.11 and accepted by the user's decision).
 ``GAME_RESEARCH_YOUTUBE_SEARCH_BUDGET``
     Daily ``search.list`` budget; defaults to 80 of the 100-call default quota.
 """
@@ -36,6 +41,7 @@ ENV_DB_PATH = "GAME_RESEARCH_DB_PATH"
 ENV_KEYS_FILE = "GAME_RESEARCH_KEYS_FILE"
 ENV_YOUTUBE_KEY = "GAME_RESEARCH_YOUTUBE_API_KEY"
 ENV_ENABLE_KEYLOL = "GAME_RESEARCH_ENABLE_KEYLOL"
+ENV_ENABLE_REDDIT_ARCHIVE = "GAME_RESEARCH_ENABLE_REDDIT_ARCHIVE"
 ENV_YOUTUBE_SEARCH_BUDGET = "GAME_RESEARCH_YOUTUBE_SEARCH_BUDGET"
 
 # YouTube's default quota is 100 search.list calls per day; keep a margin.
@@ -82,6 +88,7 @@ class Settings:
     db_path: Path
     youtube_api_key: str = ""
     keylol_enabled: bool = False
+    reddit_archive_enabled: bool = False
     youtube_search_budget: int = DEFAULT_YOUTUBE_SEARCH_BUDGET
     keys_source: str = "none"  # none | env | file
 
@@ -119,11 +126,14 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
     budget = max(0, min(budget, 100))
 
     keylol = _truthy(env.get(ENV_ENABLE_KEYLOL)) or _truthy(file_keys.get(ENV_ENABLE_KEYLOL))
+    reddit_archive = (_truthy(env.get(ENV_ENABLE_REDDIT_ARCHIVE))
+                      or _truthy(file_keys.get(ENV_ENABLE_REDDIT_ARCHIVE)))
     db_raw = env.get(ENV_DB_PATH, "").strip()
     return Settings(
         db_path=Path(db_raw).expanduser() if db_raw else default_db_path(env),
         youtube_api_key=api_key,
         keylol_enabled=keylol,
+        reddit_archive_enabled=reddit_archive,
         youtube_search_budget=budget,
         keys_source=key_source,
     )

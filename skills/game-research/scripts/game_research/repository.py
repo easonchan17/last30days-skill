@@ -210,6 +210,11 @@ def get_game(conn: sqlite3.Connection, game_id: int) -> sqlite3.Row:
     return _row(conn, "games", game_id, "游戏")
 
 
+def get_run(conn: sqlite3.Connection, run_id: int) -> sqlite3.Row:
+    """A research run row; the public form of ``_run`` for callers that need its window."""
+    return _run(conn, run_id)
+
+
 def start_run(conn: sqlite3.Connection, *, title: str, category_key: str | None = None,
               window_days: int | None = None, game_ids: Iterable[int] = (),
               notes: str = "") -> int:
@@ -765,6 +770,35 @@ def run_stats(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
         "newest_collected_at": scalar(
             "SELECT MAX(collected_at) FROM threads WHERE run_id = ? AND status = 'active'", (run_id,)),
     }
+    # Tags become readable here: how much active evidence each label covers,
+    # and how many distinct authors wrote it — the count a theme ranking needs.
+    tags: list[dict[str, Any]] = []
+    for tag in rows("SELECT * FROM evidence_tags WHERE run_id = ? ORDER BY id", (run_id,)):
+        links = rows(
+            "SELECT l.entity_kind, l.entity_id, "
+            "CASE WHEN l.entity_kind = 'thread' THEN "
+            "  (SELECT status FROM threads WHERE id = l.entity_id) "
+            "ELSE (SELECT status FROM comments WHERE id = l.entity_id) END AS status "
+            "FROM evidence_tag_links l WHERE l.tag_id = ?", (tag["id"],))
+        active = [(r["entity_kind"], int(r["entity_id"])) for r in links if r["status"] == "active"]
+        authors: set[tuple[str, str]] = set()
+        thread_ids = [eid for kind, eid in active if kind == "thread"]
+        comment_ids = [eid for kind, eid in active if kind == "comment"]
+        if thread_ids:
+            marks = ",".join("?" * len(thread_ids))
+            for r in rows(f"SELECT platform_key, author_key FROM threads WHERE id IN ({marks}) "
+                          "AND author_key <> ''", tuple(thread_ids)):
+                authors.add((r["platform_key"], r["author_key"]))
+        if comment_ids:
+            marks = ",".join("?" * len(comment_ids))
+            for r in rows(f"SELECT platform_key, author_key FROM comments WHERE id IN ({marks}) "
+                          "AND author_key <> ''", tuple(comment_ids)):
+                authors.add((r["platform_key"], r["author_key"]))
+        item = dict(tag)
+        item["evidence_count"] = len(active)
+        item["distinct_authors"] = len(authors)
+        tags.append(item)
+    stats["tags"] = tags
     for finding in stats["findings"]:
         links = rows(
             "SELECT fe.entity_kind, fe.entity_id, fe.role, "

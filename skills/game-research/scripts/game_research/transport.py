@@ -50,17 +50,20 @@ JSON_API_HOSTS = frozenset({
     "api.steampowered.com",        # Steam Web API (documented, keyless methods)
     "store.steampowered.com",      # app details (official host; endpoint itself is undocumented)
     "www.googleapis.com",          # YouTube Data API v3
+    "arctic-shift.photon-reddit.com",  # Arctic Shift, a public Reddit archive (opt-in source)
 })
 GOOGLE_API_HOST = "www.googleapis.com"
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 
 # Minimum spacing between requests per host, in seconds. Steam publishes no
 # number for anonymous callers (only that they share a "lower rate limit"), so
-# this stays conservative.
+# this stays conservative. The community-run archive answers 422 "slow down"
+# when asked too fast (observed 2026-12-07), so its spacing is generous.
 HOST_RATE_PER_SEC = {
     "api.steampowered.com": 0.5,
     "store.steampowered.com": 0.5,
     GOOGLE_API_HOST: 2.0,
+    "arctic-shift.photon-reddit.com": 0.1,  # one request every 10 seconds
 }
 
 _BANNED_HEADERS = frozenset({"cookie", "authorization", "proxy-authorization"})

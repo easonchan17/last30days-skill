@@ -15,7 +15,7 @@ from typing import Any, Callable
 
 from . import repository as repo, transport
 from .queries import normalize_content_language
-from .sources import keylol, steam, youtube
+from .sources import keylol, reddit_archive, steam, youtube
 from .sources import require_automated, require_opt_in
 
 JSONFetch = Callable[..., dict[str, Any]]
@@ -25,6 +25,8 @@ STEAM_LIMIT = "匿名调用共享较低速率，超限返回 HTTP 429"
 YOUTUBE_ACCESS = "官方 Data API v3（API Key）"
 YOUTUBE_LIMIT = "搜索每天 100 次；非授权数据存储不超过 30 天"
 KEYLOL_ACCESS = "匿名公开网页（不登录、不带 Cookie）"
+ARCHIVE_ACCESS = "第三方公开存档 Arctic Shift（匿名 API；工具不直接请求 Reddit）"
+ARCHIVE_LIMIT = "限速很紧：请求间隔 ≥10 秒，HTTP 422 退避一次后仍被拒即停止"
 
 
 @dataclass
@@ -53,6 +55,27 @@ def _window(window_days: int | None) -> tuple[int | None, int | None]:
         return None, None
     end = datetime.now(timezone.utc)
     return int((end - timedelta(days=int(window_days))).timestamp()), int(end.timestamp())
+
+
+def _archive_window(window_days: int | None) -> tuple[str | None, str | None]:
+    """The run window as ISO dates, the format the archive's search accepts."""
+    if not window_days or int(window_days) <= 0:
+        return None, None
+    end = datetime.now(timezone.utc).date()
+    return (end - timedelta(days=int(window_days))).isoformat(), end.isoformat()
+
+
+def _resolve_run_window(conn: sqlite3.Connection, run_id: int,
+                        window_days: int | None) -> int | None:
+    """An explicit ``window_days`` argument wins; otherwise the run's own window.
+
+    Called after a collector's cheap preflight checks, so a missing API key
+    or an unknown game is reported before the run row is even read.
+    """
+    if window_days is not None:
+        return window_days
+    stored = repo.get_run(conn, run_id)["window_days"]
+    return int(stored) if stored is not None else None
 
 
 def _appid(conn: sqlite3.Connection, game_id: int) -> int:
@@ -87,44 +110,67 @@ class _Counter:
 
 def collect_steam_reviews(conn: sqlite3.Connection, run_id: int, game_id: int, *,
                           languages: tuple[str, ...] = ("schinese", "tchinese", "english"),
-                          window_days: int | None = 90, max_pages: int = 10,
+                          window_days: int | None = None, max_pages: int = 10,
                           order: str = "recent", fetch: JSONFetch | None = None) -> CollectResult:
-    """User reviews of the game's Steam app, in the given languages and window."""
+    """User reviews of the game's Steam app, collected one language at a time.
+
+    ``window_days`` defaults to the run's registered window (``None`` on the
+    run means no date filter). A single mixed request returns whichever
+    language dominates recent reviews (on this game's first run: 181 of 200
+    were English), so each language pages on its own with its own
+    ``max_pages``; a quiet language stops at its own empty cursor instead of
+    being crowded out.
+    """
     require_automated("steam")
     appid = _appid(conn, game_id)
+    window_days = _resolve_run_window(conn, run_id, window_days)
     start_ts, end_ts = _window(window_days)
     result = CollectResult(platform="steam", limits=[
         "Steam 评价是扁平列表，每条评价下方的评论没有官方读取途径。",
         "评价的原始链接是 Valve 的固定格式，含作者的公开档案编号。",
     ])
-    source_id = repo.add_source(
-        conn, run_id, "steam", "app_reviews", game_id=game_id, external_ref=str(appid),
-        url=f"https://store.steampowered.com/app/{appid}/reviews/",
-        access_method=f"{STEAM_ACCESS} IUserReviewsService/GetAppReviews", access_limit=STEAM_LIMIT,
-        notes=f"languages={','.join(languages)}; order={order}; window_days={window_days or 'all'}")
-    counted = _Counter(fetch or transport.fetch_json, result)
-    try:
-        for review in steam.iter_reviews(counted, appid, languages=languages, start_ts=start_ts,
-                                         end_ts=end_ts, order=order, max_pages=max_pages):
-            item = steam.normalize_review(review, appid)
-            if not item["external_id"] or not item["body_text"]:
-                continue
-            # The request uses Steam's codes (schinese, tchinese); the store
-            # uses one label per written language.
-            item["language"] = normalize_content_language(item["language"])
-            _thread_id, created = repo.upsert_thread(
-                conn, run_id=run_id, source_id=source_id, platform_key="steam", kind="review",
-                community="Steam 用户评价", access_method=STEAM_ACCESS, **item)
-            result.threads += 1
-            result.created_threads += int(created)
-    except transport.RateLimited:
-        result.stopped = "Steam 返回 HTTP 429（匿名调用限速），本轮提前结束。"
-    except transport.FetchError as exc:
-        result.stopped = f"Steam 请求失败：{exc}"
+    per_language: dict[str, int] = {}
+    for language in languages:
+        if result.stopped:
+            result.limits.append(f"语言 {language} 未采集：上一语言提前结束。")
+            continue
+        language_count = 0
+        source_id = repo.add_source(
+            conn, run_id, "steam", "app_reviews", game_id=game_id, external_ref=str(appid),
+            url=f"https://store.steampowered.com/app/{appid}/reviews/",
+            access_method=f"{STEAM_ACCESS} IUserReviewsService/GetAppReviews",
+            access_limit=STEAM_LIMIT,
+            notes=f"language={language}; order={order}; window_days={window_days or 'all'}")
+        counted = _Counter(fetch or transport.fetch_json, result)
+        try:
+            for review in steam.iter_reviews(counted, appid, languages=(language,),
+                                             start_ts=start_ts, end_ts=end_ts, order=order,
+                                             max_pages=max_pages):
+                item = steam.normalize_review(review, appid)
+                if not item["external_id"] or not item["body_text"]:
+                    continue
+                # The request uses Steam's codes (schinese, tchinese); the
+                # store uses one label per written language.
+                item["language"] = normalize_content_language(item["language"])
+                _thread_id, created = repo.upsert_thread(
+                    conn, run_id=run_id, source_id=source_id, platform_key="steam",
+                    kind="review", community="Steam 用户评价", access_method=STEAM_ACCESS, **item)
+                result.threads += 1
+                result.created_threads += int(created)
+                language_count += 1
+        except transport.RateLimited:
+            result.stopped = "Steam 返回 HTTP 429（匿名调用限速），本轮提前结束。"
+        except transport.FetchError as exc:
+            result.stopped = f"Steam 请求失败：{exc}"
+        per_language[language] = language_count
+        conn.execute("UPDATE sources SET result_count = ? WHERE id = ?", (language_count, source_id))
+    if per_language:
+        result.limits.insert(0, "各语言获取数：" +
+                             "，".join(f"{language} {count}" for language, count in per_language.items()) +
+                             "。")
     result.completeness = "full" if not result.stopped else "partial"
     if result.threads == 0:
         result.completeness = "partial" if result.stopped else "empty"
-    conn.execute("UPDATE sources SET result_count = ? WHERE id = ?", (result.threads, source_id))
     _mark_sources(conn, run_id, "steam", result)
     return result
 
@@ -168,18 +214,19 @@ _YOUTUBE_REGION = {"en": ("en", "US"), "zh-CN": ("zh", "CN"), "zh-TW": ("zh", "T
 
 
 def collect_youtube(conn: sqlite3.Connection, run_id: int, game_id: int, *, api_key: str,
-                    query_ids: list[int] | None = None, window_days: int | None = 90,
+                    query_ids: list[int] | None = None, window_days: int | None = None,
                     max_videos: int = 10, max_threads_per_video: int = 50,
                     max_replies_per_thread: int = 100, fetch_replies: bool = True,
                     search_budget: int = 0, fetch: JSONFetch | None = None,
                     video_ids: list[str] | None = None) -> CollectResult:
     """Collect comment threads and replies for videos found in two ways.
 
-    ``video_ids`` names the videos directly (found, for example, with the host's
-    own web search) and costs no search quota. Otherwise stored queries are
-    searched, and every ``search.list`` call is counted against the daily
-    budget before it is sent; a spent budget stops the search loop, not the
-    comment collection.
+    ``window_days`` defaults to the run's registered window. ``video_ids``
+    names the videos directly (found, for example, with the host's own web
+    search) and costs no search quota. Otherwise stored queries are searched,
+    and every ``search.list`` call is counted against the daily budget before
+    it is sent; a spent budget stops the search loop, not the comment
+    collection.
     """
     require_automated("youtube")
     result = CollectResult(platform="youtube", limits=[
@@ -187,6 +234,7 @@ def collect_youtube(conn: sqlite3.Connection, run_id: int, game_id: int, *, api_
         "评论没有语言字段，语言按视频的语言归类。",
     ])
     call = youtube.make_call(fetch or transport.fetch_json, api_key)
+    window_days = _resolve_run_window(conn, run_id, window_days)
     start_ts, end_ts = _window(window_days)
     fmt = "%Y-%m-%dT%H:%M:%SZ"
     published_after = datetime.fromtimestamp(start_ts, timezone.utc).strftime(fmt) if start_ts else None
@@ -433,6 +481,103 @@ def collect_keylol(conn: sqlite3.Connection, run_id: int, game_id: int, *, board
     if missing:
         result.limits.append(f"{missing} 个帖子已不存在或游客无法阅读，未收录。")
     if result.stopped or gated or missing:
+        result.completeness = "partial"
+    elif not result.threads:
+        result.completeness = "empty"
+    conn.execute("UPDATE sources SET result_count = ?, completeness = ? WHERE id = ?",
+                 (result.threads, result.completeness, source_id))
+    conn.commit()
+    return result
+
+
+# ---------------------------------------------------------------- Reddit 存档
+
+def collect_reddit_archive(conn: sqlite3.Connection, run_id: int, game_id: int, *,
+                           subreddits: list[str], enabled: bool,
+                           title_filter: list[str] | None = None, max_posts: int = 25,
+                           window_days: int | None = None, comments_per_post: int = 100,
+                           client: reddit_archive.ArchiveClient | None = None) -> CollectResult:
+    """Reddit discussions read through the Arctic Shift archive (opt-in).
+
+    Posts are searched per subreddit inside the run's window, ranked by
+    ingest-time score client-side (the archive has no hot/top lanes and
+    freezes scores, so the last few days read as 1-point stubs), and each
+    kept post's comment tree is read. Every attempt spends the run's request
+    budget; a second rate-limit refusal ends the collection, keeping what is
+    already stored.
+    """
+    require_opt_in("reddit", enabled)
+    subreddits = [s.strip() for s in subreddits if s.strip()]
+    if not subreddits:
+        raise repo.RepositoryError("至少需要一个版块名（例如 StardewValley）")
+    window_days = _resolve_run_window(conn, run_id, window_days)
+    cli = client or reddit_archive.ArchiveClient()
+    result = CollectResult(platform="reddit", limits=[
+        "分数是存档入库时的快照：最近 2-3 天的帖子会显示为 1 分占位值，排序因此偏向较早的高分帖。",
+        "评论树的读取上限为每帖 100 条；超过部分不入库。",
+        "原文以英文等社区语言保存，Reddit 不标注语言，证据的语言字段为空。",
+    ])
+    after, before = _archive_window(window_days)
+    needles = [n.strip().lower() for n in (title_filter or []) if n.strip()]
+    source_id = repo.add_source(
+        conn, run_id, "reddit", "archive_search", game_id=game_id,
+        external_ref=",".join(subreddits),
+        url=f"https://www.reddit.com/r/{subreddits[0]}/",
+        access_method=f"{ARCHIVE_ACCESS} posts/search + comments/tree",
+        access_limit=ARCHIVE_LIMIT,
+        notes=(f"subreddits={','.join(subreddits)}; window={after or '不限'}..{before or '今天'}; "
+               f"title_filter={','.join(needles) if needles else '无'}"))
+    picked: list[dict[str, Any]] = []
+    try:
+        for subreddit in subreddits:
+            if len(picked) >= max(0, int(max_posts)):
+                break
+            for row in cli.search_posts(subreddit=subreddit, after=after, before=before,
+                                        limit=reddit_archive.SEARCH_PAGE):
+                if len(picked) >= int(max_posts):
+                    break
+                post = reddit_archive.normalize_post(row)
+                if not post["external_id"]:
+                    continue
+                if needles and not any(needle in post["title"].lower() for needle in needles):
+                    continue
+                if all(p["post"]["external_id"] != post["external_id"] for p in picked):
+                    picked.append({"post": post,
+                                   "subreddit": str(row.get("subreddit") or subreddit)})
+    except reddit_archive.ArchiveThrottled as exc:
+        result.stopped = str(exc)
+    except reddit_archive.ArchiveError as exc:
+        result.stopped = str(exc)
+    picked.sort(key=lambda p: int(p["post"]["stats"].get("score") or 0), reverse=True)
+    for entry in picked:
+        if result.stopped:
+            result.limits.append(f"帖子「{entry['post']['title'][:40]}」未采集：提前结束。")
+            continue
+        post = entry["post"]
+        # The post is stored before its comments are read: if the archive
+        # throttles mid-run, the posts already found stay in the store.
+        thread_id, created = repo.upsert_thread(
+            conn, run_id=run_id, source_id=source_id, platform_key="reddit", kind="thread",
+            community=f"r/{entry['subreddit']}", access_method=ARCHIVE_ACCESS, **post)
+        result.threads += 1
+        result.created_threads += int(created)
+        try:
+            rows = cli.comment_tree(post["external_id"], limit=comments_per_post)
+        except (reddit_archive.ArchiveThrottled, reddit_archive.ArchiveError) as exc:
+            result.stopped = str(exc)
+            result.limits.append(f"帖子「{post['title'][:40]}」的评论未采集。")
+            break
+        for row in rows:
+            comment = reddit_archive.normalize_comment(row)
+            if not comment["external_id"] or not comment["body_text"]:
+                continue
+            _id, made = repo.upsert_comment(
+                conn, thread_id=thread_id, platform_key="reddit", **comment)
+            result.comments += 1
+            result.created_comments += int(made)
+        repo.link_replies(conn, thread_id)
+    result.requests = cli.requests
+    if result.stopped:
         result.completeness = "partial"
     elif not result.threads:
         result.completeness = "empty"

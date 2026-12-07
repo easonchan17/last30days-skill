@@ -20,8 +20,8 @@ license: MIT
 
 1. **来源只有三类**，详见 [references/sources.md](references/sources.md)。
    - 自动采集：Steam（官方接口，无需 Key）和 YouTube（官方接口，需要 API Key）。
-   - 可选：其乐（匿名网页，默认关闭）。开启前必须向用户说明风险并取得明确同意；用户拒绝或没有回答时保持关闭。
-   - 人工录入：Reddit、Bilibili、NGA、贴吧、小黑盒、3DM、机核、TapTap。工具不会向这些平台发送任何请求。由用户在浏览器里阅读并抄录，再用 `evidence add` 录入。
+   - 可选（默认关闭）：其乐（匿名网页）和 Reddit（经 Arctic Shift 公开存档读取，工具不直接请求 Reddit）。开启任一个之前，必须向用户说明风险并取得明确同意；用户拒绝或没有回答时保持关闭。
+   - 人工录入：Reddit（也可不经存档直接抄录）、Bilibili、NGA、贴吧、小黑盒、3DM、机核、TapTap。工具不会向这些平台本身发送任何请求。由用户在浏览器里阅读并抄录，再用 `evidence add` 录入。
 2. **不登录任何平台，不读取或复用浏览器 Cookie，不伪装浏览器，不绕过验证码、登录墙或限流。** 工具没有这些功能，也不要用别的方式补上。
 3. **Reddit 不做自动化采集。** Reddit 的政策只允许通过 Reddit for Researchers 计划做研究。
 4. **API Key 只通过环境变量 `GAME_RESEARCH_YOUTUBE_API_KEY` 或权限为 600 的密钥文件提供。** 不要把 Key 写进命令、报告或对话，也不要向用户索要后直接贴进命令行。
@@ -106,6 +106,7 @@ python3 -m game_research usage
 - Steam 评价默认取简体中文、繁体中文和英文，按研究窗口过滤；官方新闻和更新说明作为背景资料。
 - YouTube 有两种进入方式。不带 `--video` 时，工具执行 `intent` 为 `youtube` 的搜索词；带 `--video` 时直接采集指定视频的评论，不消耗搜索额度。建议用宿主的网页搜索先找到视频，再用 `--video` 采集，把每天 100 次的搜索额度留给需要按日期筛选的场景。工具会按预算自动停下，`usage` 显示当天用量。
 - 其乐需要用户事先同意并设置 `GAME_RESEARCH_ENABLE_KEYLOL=1`，然后再运行 `python3 -m game_research collect keylol <run> --game 1 --board 251 --title-filter "星露谷"`。
+- Reddit 经 Arctic Shift 公开存档采集：需要用户事先同意并设置 `GAME_RESEARCH_ENABLE_REDDIT_ARCHIVE=1`，然后运行 `python3 -m game_research collect reddit <run> --game 1 --subreddit StardewValley --title-filter "星露谷"`。窗口默认取研究任务登记的天数；存档限速很紧（请求间隔 10 秒以上，HTTP 422 退避一次后仍被拒即停止），最近 2-3 天帖子的分数是入库时的占位值，Reddit 不标注语言。工具从不直接请求 reddit.com。
 - 其余平台走人工录入：把用户抄录的内容整理成 [references/sources.md](references/sources.md) 里的 JSON 格式，然后运行 `python3 -m game_research evidence add <run> --game 1 --json evidence.json`。
 
 宿主的网页搜索可以用来发现线索，但搜索结果本身不是证据。只有按人工录入流程抄录进证据库的原文才能被引用。

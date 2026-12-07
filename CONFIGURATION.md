@@ -15,6 +15,21 @@ Per-client patterns and the experimental beta channel are at the bottom.
 
 This is a focused **configuration reference** maintained alongside the engine. The runtime contract (the voice rules, the planner protocol, the LAWs the synthesizing model follows) lives in [`skills/last30days/SKILL.md`](skills/last30days/SKILL.md) - that file is authoritative when the two ever differ. This file's job is narrower: surface every knob a user or operator can turn, in one place, kept current with the code so client-facing setups stay reliable. New configuration knobs added to the engine should be reflected here in the same PR.
 
+## Game research tool (`skills/game-research/`)
+
+A separate slash-command skill for game-player research with its own evidence store and CLI (`python -m game_research`, `PYTHONPATH=skills/game-research/scripts`). It reuses the engine's request/config modules as a library but keeps its own settings; none of the `LAST30DAYS_*` knobs below apply to it. Its full data-access rules live in [`skills/game-research/references/sources.md`](skills/game-research/references/sources.md).
+
+| Setting | Purpose | Default |
+|---|---|---|
+| `GAME_RESEARCH_DB_PATH` | Evidence SQLite database location | `~/.local/share/game-research/evidence.db` |
+| `GAME_RESEARCH_KEYS_FILE` | Secrets file for the tool (must be mode 0600) | `~/.config/game-research/keys.env` |
+| `GAME_RESEARCH_YOUTUBE_API_KEY` | YouTube Data API v3 key (env or the keys file) | unset; without it YouTube cannot be collected |
+| `GAME_RESEARCH_YOUTUBE_SEARCH_BUDGET` | Daily `search.list` budget (hard cap 100) | 80 |
+| `GAME_RESEARCH_ENABLE_KEYLOL` | `1` opts in to anonymous 其乐 page reads | off |
+| `GAME_RESEARCH_ENABLE_REDDIT_ARCHIVE` | `1` opts in to reading Reddit discussions through the Arctic Shift public archive (the tool never contacts reddit.com) | off |
+
+Sources are decided by the platform registry in `skills/game-research/scripts/game_research/sources/__init__.py`, not by configuration: Steam and YouTube collect through official APIs, 其乐 and the Reddit archive require their opt-in variables and the user's explicit consent each study, and Bilibili/NGA/贴吧/小黑盒/3DM/机核/TapTap (and Reddit itself, outside the archive) accept manually entered evidence only.
+
 ---
 
 ## Where output is saved

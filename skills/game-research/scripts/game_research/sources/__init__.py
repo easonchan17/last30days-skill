@@ -5,10 +5,14 @@ Three modes exist:
 ``auto``
     Collected through an official API. Only Steam and YouTube qualify.
 ``opt-in``
-    Anonymous public web pages, off until the user sets ``GAME_RESEARCH_ENABLE_KEYLOL``.
+    Anonymous non-official channels, off until the user sets the matching
+    ``GAME_RESEARCH_ENABLE_*`` variable: 其乐's public pages, and Reddit
+    discussions read through the Arctic Shift public archive (Reddit itself
+    is never contacted).
 ``manual``
     No automated collection of any kind. Evidence arrives only through
     ``evidence add``: the researcher reads the page and pastes the text.
+    Manual entry stays available for every platform regardless of mode.
 
 This registry is a decision record, not configuration: nothing outside it can
 turn a ``manual`` platform into an automated source.
@@ -64,14 +68,18 @@ PLATFORMS: dict[str, Platform] = {
             "匿名公开网页，明确直连（不使用环境或系统代理）：Discuz! 版块页与帖子页（不登录、不带 Cookie）",
             "无",
             "需低频、遵守 robots.txt 并注明出处；遇到验证或封锁即停止；要求登录的历史帖不采集。",
-            "默认关闭。",
+            "设置 GAME_RESEARCH_ENABLE_KEYLOL=1 开启（默认关闭）。",
         ),
         Platform(
-            "reddit", "Reddit", "manual",
+            "reddit", "Reddit", "opt-in",
             ("reddit.com", "redd.it"),
-            "仅人工录入",
+            "可选自动采集：第三方公开存档 Arctic Shift（arctic-shift.photon-reddit.com，匿名 API，"
+            "不接触 Reddit 本身）；人工录入入口不受影响，仍然可用",
             "无",
-            "Reddit 政策规定：研究用途只能通过 Reddit for Researchers 计划；用开发者接口或未经授权的第三方工具做研究属于违规。",
+            "Reddit 政策规定：研究用途只能通过 Reddit for Researchers 计划；用未经授权的第三方工具做研究属于违规。"
+            "经用户 2026-12-07 决定接受该政策风险，改为经 Arctic Shift 存档读取（工具从不直接请求 Reddit）；"
+            "存档更新延迟接近零，但限速很紧，须低频调用、遇 422 退避、遇封锁即停。默认关闭。",
+            "设置 GAME_RESEARCH_ENABLE_REDDIT_ARCHIVE=1 开启（默认关闭）。",
         ),
         Platform(
             "bilibili", "Bilibili", "manual",
@@ -156,9 +164,7 @@ def require_opt_in(key: str, enabled: bool) -> Platform:
     if record.mode != "opt-in":
         raise PlatformNotAllowed(f"{record.name} 不是可选自动采集平台。")
     if not enabled:
-        raise PlatformNotAllowed(
-            f"{record.name} 默认关闭。确认接受其风险提示后，设置 GAME_RESEARCH_ENABLE_KEYLOL=1 再试。"
-        )
+        raise PlatformNotAllowed(f"{record.name} 默认关闭。{record.notes or '请先阅读其风险提示。'}")
     return record
 
 

@@ -93,7 +93,8 @@ def _batch_only(parser: argparse.ArgumentParser) -> None:
 def _collector(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("run_id", type=int)
     parser.add_argument("--game", type=int, required=True)
-    parser.add_argument("--window-days", type=int, default=90)
+    parser.add_argument("--window-days", type=int, default=None,
+                        help="覆盖研究任务的窗口；不给时按任务登记的窗口采集")
 
 
 # ---------------------------------------------------------------- parser
@@ -193,6 +194,15 @@ def build_parser() -> argparse.ArgumentParser:
     video.add_argument("--max-threads", type=int, default=50)
     video.add_argument("--no-replies", action="store_true")
 
+    reddit_cmd = action("collect", "reddit", help="经 Arctic Shift 存档采集 Reddit 讨论（需显式开启）")
+    _collector(reddit_cmd)
+    reddit_cmd.add_argument("--subreddit", action="append", required=True,
+                            help="版块名（不含 r/），可重复")
+    reddit_cmd.add_argument("--title-filter", action="append", default=[],
+                            help="标题须包含的词，可重复")
+    reddit_cmd.add_argument("--max-posts", type=int, default=25)
+    reddit_cmd.add_argument("--comments-per-post", type=int, default=100)
+
     forum = action("collect", "keylol", help="采集其乐帖子（需显式开启）")
     _collector(forum)
     forum.add_argument("--board", type=int, action="append", required=True, help="版块编号，可重复")
@@ -289,13 +299,19 @@ def _print_result(result: collect.CollectResult) -> None:
         print(f"  - 限制：{note}")
 
 
+def _resolve_window(conn: sqlite3.Connection, args: argparse.Namespace) -> int | None:
+    """The explicit flag if given; ``None`` lets the collector use the run's window."""
+    return getattr(args, "window_days", None)
+
+
 def _run_command(args: argparse.Namespace, settings: config.Settings,
                  conn: sqlite3.Connection) -> int:
     command = args.command
     if command == "init":
         print(f"证据库已就绪：{settings.db_path}")
         print(f"YouTube API Key：{'已配置（来源：' + settings.keys_source + '）' if settings.youtube_api_key else '未配置'}；"
-              f"其乐：{'已开启' if settings.keylol_enabled else '默认关闭'}")
+              f"其乐：{'已开启' if settings.keylol_enabled else '默认关闭'}；"
+              f"Reddit 存档：{'已开启' if settings.reddit_archive_enabled else '默认关闭'}")
         _print_platforms()
     elif command == "usage":
         _emit({"day": repo.utcnow()[:10],
@@ -344,7 +360,7 @@ def _run_command(args: argparse.Namespace, settings: config.Settings,
                "note": "候选词只是起点，请按这款游戏自己的机制、昵称和社区用语改写后再搜索。"})
     elif command == "collect steam":
         _print_result(collect.collect_steam_reviews(
-            conn, args.run_id, args.game, window_days=args.window_days,
+            conn, args.run_id, args.game, window_days=_resolve_window(conn, args),
             languages=tuple(_csv(args.languages)), max_pages=args.max_pages,
             order=args.order))
     elif command == "collect steam-news":
@@ -358,10 +374,16 @@ def _run_command(args: argparse.Namespace, settings: config.Settings,
     elif command == "collect youtube":
         _print_result(collect.collect_youtube(
             conn, args.run_id, args.game, api_key=settings.youtube_api_key,
-            query_ids=args.query or None, window_days=args.window_days,
+            query_ids=args.query or None, window_days=_resolve_window(conn, args),
             max_videos=args.max_videos, max_threads_per_video=args.max_threads,
             fetch_replies=not args.no_replies, search_budget=settings.youtube_search_budget,
             video_ids=args.video or None))
+    elif command == "collect reddit":
+        _print_result(collect.collect_reddit_archive(
+            conn, args.run_id, args.game, subreddits=args.subreddit,
+            enabled=settings.reddit_archive_enabled, title_filter=args.title_filter or None,
+            max_posts=args.max_posts, window_days=_resolve_window(conn, args),
+            comments_per_post=args.comments_per_post))
     elif command == "collect keylol":
         _print_result(collect.collect_keylol(
             conn, args.run_id, args.game, board_ids=args.board, enabled=settings.keylol_enabled,

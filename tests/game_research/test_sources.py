@@ -8,7 +8,7 @@ import pytest
 
 from game_research import collect, transport
 from game_research import repository as repo
-from game_research.sources import PlatformNotAllowed, keylol, steam, youtube
+from game_research.sources import PlatformNotAllowed, keylol, reddit_archive, steam, youtube
 from game_research.textutil import html_to_text
 from tests.game_research import support as s
 
@@ -36,25 +36,36 @@ def _youtube_fetch() -> s.FakeFetch:
 class TestSteam:
     def test_reviews_follow_the_cursor_and_stop_when_a_page_is_empty(self, store):
         ids = s.seed(store)
-        pages = [s.steam_page([s.steam_review("r1"), s.steam_review("r2", lang="tchinese")], cursor="c2"),
-                 s.steam_page([s.steam_review("r3")], cursor="c3"), s.steam_page([], cursor="")]
-        fetch = s.FakeFetch().route("GetAppReviews", lambda url, kw: pages.pop(0))
+        fetch = s.FakeFetch().route("GetAppReviews", s.steam_pages_by_language({
+            "schinese": [s.steam_page([s.steam_review("r1"), s.steam_review("r2", lang="tchinese")],
+                                      cursor="c2"),
+                         s.steam_page([s.steam_review("r3")], cursor="c3"),
+                         s.steam_page([], cursor="")],
+            # A quiet language pages once, finds nothing, and stops on its own
+            # instead of being crowded out by whichever language is busier.
+            "tchinese": [],
+        }))
         result = collect.collect_steam_reviews(store, ids["run"], ids["game"], fetch=fetch,
                                                window_days=90, languages=("schinese", "tchinese"))
-        assert (result.threads, result.created_threads, result.requests, result.completeness) == (3, 3, 3, "full")
+        assert (result.threads, result.created_threads, result.completeness) == (3, 3, "full")
+        assert result.requests == 4  # three schinese pages, one empty tchinese page
         first = _payload(fetch.calls[0])
-        assert first["appid"] == s.STEAM_APPID and first["languages"] == ["schinese", "tchinese"]
+        assert first["appid"] == s.STEAM_APPID and first["languages"] == ["schinese"]
         assert first["cursor"] == "*" and first["num_per_page"] == 100 and first["filter"] == "recent"
         assert first["date_range_start"] < first["date_range_end"]
         assert _payload(fetch.calls[1])["cursor"] == "c2" and _payload(fetch.calls[2])["cursor"] == "c3"
+        assert _payload(fetch.calls[3])["languages"] == ["tchinese"] and _payload(fetch.calls[3])["cursor"] == "*"
         assert fetch.calls[0]["url"] == steam.REVIEWS_URL
         row = store.execute("SELECT * FROM threads WHERE external_id = 'r2'").fetchone()
         assert row["kind"] == "review" and row["language"] == "zh-TW" and row["status"] == "active"
         assert row["game_id"] == ids["game"] and row["published_at"] == repo.iso_from_ts(1796000000)
         stats = json.loads(row["stats_json"])
         assert stats["voted_up"] is True and stats["playtime_at_review"] == 240
-        source = store.execute("SELECT access_method, completeness FROM sources").fetchone()
-        assert "GetAppReviews" in source["access_method"] and source["completeness"] == "full"
+        sources = store.execute("SELECT notes, result_count, completeness FROM sources "
+                                "WHERE kind = 'app_reviews' ORDER BY id").fetchall()
+        assert [int(src["result_count"]) for src in sources] == [3, 0]
+        assert all(src["completeness"] == "full" for src in sources)
+        assert "schinese 3" in result.limits[0] and "tchinese 0" in result.limits[0]
 
     def test_rate_limit_keeps_what_was_collected_and_reports_partial(self, store):
         ids = s.seed(store)
@@ -88,8 +99,10 @@ class TestSteam:
 
     def test_recollecting_updates_in_place_instead_of_duplicating(self, store):
         ids = s.seed(store)
-        first = s.FakeFetch().route("GetAppReviews", s.steam_page([s.steam_review("r1", text=" Old text ")]))
-        second = s.FakeFetch().route("GetAppReviews", s.steam_page([s.steam_review("r1", text=" New text ")]))
+        first = s.FakeFetch().route("GetAppReviews", s.steam_pages_by_language(
+            {"schinese": [s.steam_page([s.steam_review("r1", text=" Old text ")])]}))
+        second = s.FakeFetch().route("GetAppReviews", s.steam_pages_by_language(
+            {"schinese": [s.steam_page([s.steam_review("r1", text=" New text ")])]}))
         collect.collect_steam_reviews(store, ids["run"], ids["game"], fetch=first, window_days=None)
         result = collect.collect_steam_reviews(store, ids["run"], ids["game"], fetch=second, window_days=None)
         assert result.threads == 1 and result.created_threads == 0
@@ -415,6 +428,129 @@ class TestKeylol:
         assert html_to_text("a<br />b &amp; c") == "a\nb & c"
         assert html_to_text("x<script>bad()</script>y") == "xy"
         assert html_to_text("<div class=\"quote\"><blockquote>q</blockquote></div>z").startswith("[引用]q")
+
+
+class TestRedditArchive:
+    """The Arctic Shift client and its collector, against simulated responses."""
+
+    def _client(self, fetch, sleeps=None, **kwargs):
+        sleeps = sleeps if sleeps is not None else []
+        return reddit_archive.ArchiveClient(fetch=fetch, sleep=sleeps.append, **kwargs)
+
+    @staticmethod
+    def _post(pid="abc123", *, title=" Why I stopped playing ", score=42):
+        return {"id": pid, "subreddit": "StardewValley", "title": title, "selftext": " 帖子正文 ",
+                "score": score, "num_comments": 2, "created_utc": 1796000000, "author": "dummy_user"}
+
+    @staticmethod
+    def _comment(cid="d1", *, parent="t3_abc123", body=" 第一条评论 "):
+        return {"id": cid, "parent_id": parent, "link_id": "t3_abc123", "body": body,
+                "score": 5, "created_utc": 1796000100, "author": "other_user"}
+
+    def test_search_sends_the_window_and_normalizes_the_post(self, store):
+        ids = s.seed(store)
+        fetch = s.FakeFetch().route("posts/search", {"data": [self._post()]})
+        client = self._client(fetch)
+        rows = client.search_posts(subreddit="StardewValley", after="2025-12-07", before="2026-12-06")
+        assert len(rows) == 1 and rows[0]["id"] == "abc123"
+        call = fetch.calls[0]
+        assert call["url"] == reddit_archive.SEARCH_URL
+        assert call["params"]["subreddit"] == "StardewValley"
+        assert call["params"]["after"] == "2025-12-07" and call["params"]["before"] == "2026-12-06"
+        assert call["params"]["sort"] == "desc" and call["params"]["limit"] == 100
+        post = reddit_archive.normalize_post(rows[0])
+        assert post["external_id"] == "abc123"
+        assert post["url"] == "https://www.reddit.com/comments/abc123/"
+        assert post["author_display"] == "dummy_user" and post["stats"]["score"] == 42
+        assert post["published_at"] == repo.iso_from_ts(1796000000)
+
+    def test_a_before_of_today_is_dropped_not_sent(self):
+        fetch = s.FakeFetch().route("posts/search", {"data": []})
+        today = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).date().isoformat()
+        self._client(fetch).search_posts(subreddit="Sub", after="2025-12-07", before=today)
+        assert "before" not in fetch.calls[0]["params"]
+
+    def test_a_throttle_costs_one_pause_and_one_retry_then_succeeds(self):
+        sleeps: list[float] = []
+        attempts = {"n": 0}
+
+        def handler(url, kw):
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise transport.FetchError("422", 422, "")
+            return {"data": [self._post()]}
+
+        fetch = s.FakeFetch().route("posts/search", handler)
+        rows = self._client(fetch, sleeps).search_posts(subreddit="Sub", after="2025-12-07")
+        assert len(rows) == 1 and sleeps == [reddit_archive.BACKOFF_SECONDS] and attempts["n"] == 2
+
+    def test_a_second_throttle_ends_the_run_and_keeps_what_was_stored(self, store):
+        ids = s.seed(store)
+        # The search succeeds; the comment tree refuses twice.
+        tree_attempts = {"n": 0}
+
+        def throttled_tree(url, kw):
+            tree_attempts["n"] += 1
+            raise transport.FetchError("422", 422, "")
+
+        fetch = (s.FakeFetch().route("posts/search", {"data": [self._post()]})
+                 .route("comments/tree", throttled_tree))
+        client = self._client(fetch)
+        result = collect.collect_reddit_archive(store, ids["run"], ids["game"],
+                                                subreddits=["StardewValley"], enabled=True,
+                                                window_days=90, client=client)
+        assert tree_attempts["n"] == 2  # one backoff, one retry, then the run stops
+        assert result.threads == 1 and result.comments == 0  # the post stays, its comments do not
+        assert result.completeness == "partial" and "限速" in result.stopped
+
+    def test_the_request_cap_counts_every_attempt_including_failed_ones(self, store):
+        ids = s.seed(store)
+        fetch = s.FakeFetch().route("posts/search", {"data": [self._post()]})
+        client = self._client(fetch, max_requests=1)
+        result = collect.collect_reddit_archive(store, ids["run"], ids["game"],
+                                                subreddits=["StardewValley"], enabled=True,
+                                                window_days=90, client=client)
+        assert client.requests == 1
+        assert result.threads == 1 and "请求上限" in result.stopped
+
+    def test_the_collector_stores_threads_comments_and_reply_relations(self, store):
+        ids = s.seed(store)
+        comments = [self._comment("d1"), self._comment("d2", parent="t1_d1", body=" 楼中楼 ")]
+        fetch = (s.FakeFetch().route("posts/search", {"data": [self._post()]})
+                 .route("comments/tree", {"data": comments}))
+        client = self._client(fetch)
+        result = collect.collect_reddit_archive(store, ids["run"], ids["game"],
+                                                subreddits=["StardewValley"], enabled=True,
+                                                window_days=90, client=client)
+        assert (result.threads, result.comments, result.completeness) == (1, 2, "full")
+        thread = store.execute("SELECT * FROM threads WHERE platform_key='reddit'").fetchone()
+        assert thread["community"] == "r/StardewValley" and thread["kind"] == "thread"
+        assert "Arctic Shift" in thread["access_method"]
+        assert thread["author_display"] == "dummy_user"
+        assert thread["author_key"] and thread["author_key"] != "dummy_user"  # hashed, never raw
+        rows = store.execute("SELECT external_id, parent_comment_id, url FROM comments "
+                             "ORDER BY external_id").fetchall()
+        by_id = {row["external_id"]: row for row in rows}
+        assert by_id["d2"]["parent_comment_id"] == store.execute(
+            "SELECT id FROM comments WHERE external_id='d1'").fetchone()[0]
+        assert by_id["d1"]["url"] == "https://www.reddit.com/comments/abc123/_/d1/"
+        assert store.execute("SELECT COUNT(*) AS n FROM reply_relations").fetchone()["n"] == 1
+
+    def test_title_filter_and_opt_in_gate(self, store):
+        ids = s.seed(store)
+        with pytest.raises(PlatformNotAllowed):
+            collect.collect_reddit_archive(store, ids["run"], ids["game"],
+                                           subreddits=["StardewValley"], enabled=False)
+        posts = [self._post(), self._post("zzz999", title=" 无关的帖子 ")]
+        fetch = (s.FakeFetch().route("posts/search", {"data": posts})
+                 .route("comments/tree", {"data": []}))
+        client = self._client(fetch)
+        result = collect.collect_reddit_archive(store, ids["run"], ids["game"],
+                                                subreddits=["StardewValley"], enabled=True,
+                                                title_filter=["stopped"], window_days=90,
+                                                client=client)
+        assert result.threads == 1
+        assert store.execute("SELECT external_id FROM threads").fetchone()["external_id"] == "abc123"
 
 
 class _Headers:

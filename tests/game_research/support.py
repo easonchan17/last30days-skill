@@ -89,6 +89,24 @@ def steam_input_json(url: str, kwargs: dict[str, Any]) -> dict[str, Any]:
     return json.loads(_params(kwargs)["input_json"])
 
 
+def steam_pages_by_language(pages_by_language: dict[str, list[dict[str, Any]]]) -> Callable[..., dict[str, Any]]:
+    """A GetAppReviews handler that serves a separate page queue per language.
+
+    The collector requests one language at a time; the language list travels
+    inside the ``input_json`` parameter, and the handler reads it back out so
+    each language pages through its own queue (an exhausted queue answers
+    with an empty page, like Steam's exhausted cursor does).
+    """
+    queues = {language: list(pages) for language, pages in pages_by_language.items()}
+
+    def handler(url: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+        requested = steam_input_json(url, kwargs).get("languages") or [""]
+        queue = queues.get(requested[0], [])
+        return queue.pop(0) if queue else steam_page([], cursor="")
+
+    return handler
+
+
 # ---------------------------------------------------------------- YouTube
 
 def yt_comment(cid: str, text: str, *, parent: str | None = None, like: int = 0,

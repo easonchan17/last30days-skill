@@ -109,6 +109,18 @@ def _overview(conn: sqlite3.Connection, run_id: int, stats: dict[str, Any], game
         lines.append("| （尚无证据） | 0 | 0 | — | — |")
     lines += ["", f"研究问题 {stats['questions']} 条，搜索词 {stats['queries_total']} 条，"
               f"研究发现 {len(stats['findings'])} 条。"]
+    tags = stats.get("tags") or []
+    if tags:
+        lines += ["", "**证据标签**", "",
+                  "| 标签 | 维度 | 倾向 | 关联证据 | 独立作者 |", "|---|---|---|---|---|"]
+        for tag in tags:
+            polarity = {"support": "支持", "oppose": "反对", "neutral": "中性"}.get(tag["polarity"], "—")
+            dimension = DIMENSIONS[tag["dimension"]][0] if tag["dimension"] else "—"
+            lines.append(
+                f"| {tag['name']} | {dimension} | {polarity} | {tag['evidence_count']} | "
+                f"{tag['distinct_authors'] if tag['distinct_authors'] else '—'} |")
+        lines.append("")
+        lines.append("标签统计只计入仍然在线的证据；「独立作者」按作者哈希计数，帖子数量不等于玩家人数。")
     return lines
 
 

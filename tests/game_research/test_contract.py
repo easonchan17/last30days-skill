@@ -21,8 +21,8 @@ SKILL_DOCS = [SKILL_ROOT / "SKILL.md", *sorted((SKILL_ROOT / "references").glob(
 
 def test_only_steam_and_youtube_collect_automatically():
     assert AUTOMATED_KEYS == {"steam", "youtube"}
-    assert OPT_IN_KEYS == {"keylol"}
-    assert MANUAL_KEYS == {"reddit", "bilibili", "nga", "tieba", "xiaoheihe", "3dm", "gcores", "taptap"}
+    assert OPT_IN_KEYS == {"keylol", "reddit"}
+    assert MANUAL_KEYS == {"bilibili", "nga", "tieba", "xiaoheihe", "3dm", "gcores", "taptap"}
 
 
 def test_every_platform_records_access_auth_and_risk():
@@ -49,6 +49,16 @@ def test_keylol_stays_off_until_the_user_opts_in():
     assert require_opt_in("keylol", enabled=True).key == "keylol"
 
 
+def test_reddit_archive_stays_off_until_the_user_opts_in():
+    with pytest.raises(PlatformNotAllowed):
+        require_opt_in("reddit", enabled=False)
+    # Opting in names the right switch, so the user sees what they are accepting.
+    from game_research.sources import platform
+
+    assert "GAME_RESEARCH_ENABLE_REDDIT_ARCHIVE" in platform("reddit").notes
+    assert require_opt_in("reddit", enabled=True).key == "reddit"
+
+
 def test_unknown_platform_is_refused():
     from game_research.sources import platform
 
@@ -60,10 +70,18 @@ def test_json_transport_cannot_reach_any_forbidden_host():
     forbidden = {
         "api.bilibili.com", "bbs.nga.cn", "tieba.baidu.com", "api.scrapecreators.com",
         "www.reddit.com", "xiaoheihe.cn", "bbs.3dmgame.com", "www.taptap.cn", "api.x.ai",
-        "xquik.com", "arctic-shift.photon-reddit.com", "r.jina.ai",
+        "xquik.com", "r.jina.ai",
     }
     assert forbidden.isdisjoint(transport.JSON_API_HOSTS)
     assert set(transport.HOST_RATE_PER_SEC) == set(transport.JSON_API_HOSTS)
+    # The one deliberate exception (user decision, 2026-12-07): Reddit is read
+    # only through the archive, never from reddit.com itself.
+    assert "arctic-shift.photon-reddit.com" in transport.JSON_API_HOSTS
+    assert "www.reddit.com" not in transport.JSON_API_HOSTS
+    # The archive's spacing is the strictest of any host.
+    assert (transport.HOST_RATE_PER_SEC["arctic-shift.photon-reddit.com"]
+            <= min(rate for host, rate in transport.HOST_RATE_PER_SEC.items()
+                   if host != "arctic-shift.photon-reddit.com"))
 
 
 def test_manual_urls_must_belong_to_their_platform():

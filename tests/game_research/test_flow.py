@@ -308,8 +308,15 @@ class TestCommandLine:
                                        "--game", "1", "--intent", "youtube"], capsys, monkeypatch)
         assert code == 0 and json.loads(out)[0]["created"] is True
 
-        pages = [s.steam_page([s.steam_review("r1", text=" 假评价 ")], cursor="")]
-        monkeypatch.setattr(transport, "_dispatch", lambda url, headers, params, timeout, retries: pages.pop(0))
+        # The collector asks once per language; only schinese carries content,
+        # the others get Steam's empty-cursor page.
+        def fake_dispatch(url, headers, params, timeout, retries):
+            payload = json.loads(params["input_json"]) if params and params.get("input_json") else {}
+            if (payload.get("languages") or [""])[0] == "schinese":
+                return s.steam_page([s.steam_review("r1", text=" 假评价 ")], cursor="")
+            return s.steam_page([], cursor="")
+
+        monkeypatch.setattr(transport, "_dispatch", fake_dispatch)
         code, out, _ = self._cli(db + ["collect", "steam", "1", "--game", "1"], capsys, monkeypatch)
         assert code == 0 and "steam：帖子 1（新增 1）" in out and "完整度 full" in out
         code, out, _ = self._cli(db + ["evidence", "add", "1", "--game", "1", "--json", "-"], capsys, monkeypatch,
@@ -345,6 +352,69 @@ class TestCommandLine:
         assert code == 0 and out.startswith("# 命令行测试：玩家研究报告") and "假发现：第二个农场之后感到无聊" in out
         code, out, _ = self._cli(db + ["run", "finish", "1"], capsys, monkeypatch)
         assert code == 0 and "已结束" in out
+
+    def test_a_collector_defaults_to_the_run_window_and_an_explicit_flag_overrides_it(
+            self, isolated_env, tmp_path, capsys, monkeypatch):
+        db = ["--db", str(tmp_path / "win" / "evidence.db")]
+        for argv in (["category", "add", "--key", "farming_life_sim", "--name", "假类型"],
+                     ["game", "add", "--category", "farming_life_sim", "--name", "Dummy",
+                      "--steam-appid", str(s.STEAM_APPID)],
+                     ["run", "start", "--title", "一年窗口", "--window-days", "365", "--game", "1"]):
+            assert self._cli(db + argv, capsys, monkeypatch)[0] == 0
+        payloads: list[dict] = []
+
+        def capture(url, headers, params, timeout, retries):
+            payload = json.loads(params["input_json"]) if params and params.get("input_json") else {}
+            payloads.append(payload)
+            return s.steam_page([s.steam_review("r1")], cursor="")
+
+        monkeypatch.setattr(transport, "_dispatch", capture)
+        # No --window-days: the collector inherits the run's 365-day window.
+        code, out, _ = self._cli(db + ["collect", "steam", "1", "--game", "1"], capsys, monkeypatch)
+        assert code == 0
+        span = payloads[0]["date_range_end"] - payloads[0]["date_range_start"]
+        assert abs(span - 365 * 86400) < 600  # one year, within a few minutes
+        # An explicit flag overrides the run.
+        code, out, _ = self._cli(db + ["collect", "steam", "1", "--game", "1", "--window-days", "7"],
+                                 capsys, monkeypatch)
+        assert code == 0
+        span = payloads[-1]["date_range_end"] - payloads[-1]["date_range_start"]
+        assert abs(span - 7 * 86400) < 600
+
+    def test_tags_are_counted_in_stats_and_shown_in_the_report(self, store):
+        ids = s.seed(store)
+        manual.import_evidence(store, ids["run"], _manual_batch())
+        comment_id = store.execute(
+            "SELECT id FROM comments WHERE external_id LIKE 'manual:%' ORDER BY id").fetchone()[0]
+        tag_id = repo.add_tag(store, ids["run"], name="重复劳动", dimension="repetition",
+                              polarity="support")
+        assert repo.link_tag(store, tag_id, "comment", int(comment_id)) is True
+        stats = repo.run_stats(store, ids["run"])
+        assert len(stats["tags"]) == 1
+        assert stats["tags"][0]["name"] == "重复劳动" and stats["tags"][0]["evidence_count"] == 1
+        assert stats["tags"][0]["distinct_authors"] == 0  # manual entry keeps no author id
+        # A removed comment no longer counts toward the tag.
+        repo.mark_removed(store, "comment", int(comment_id))
+        stats = repo.run_stats(store, ids["run"])
+        assert stats["tags"][0]["evidence_count"] == 0 and stats["tags"][0]["distinct_authors"] == 0
+        # The report shows the table with the tag's counts.
+        report_text = report.render_report(store, ids["run"])
+        assert "**证据标签**" in report_text and "重复劳动" in report_text
+
+    def test_tags_count_distinct_authors_from_collected_evidence(self, store):
+        ids = s.seed(store)
+        from game_research import collect as collector
+        fetch = s.FakeFetch().route("GetAppReviews", s.steam_pages_by_language(
+            {"schinese": [s.steam_page([s.steam_review("r1"),
+                                        s.steam_review("r2", steamid="76500000000000002")])]}))
+        collector.collect_steam_reviews(store, ids["run"], ids["game"], fetch=fetch, window_days=90)
+        rows = store.execute("SELECT id FROM threads ORDER BY id").fetchall()
+        tag_id = repo.add_tag(store, ids["run"], name="高频标签")
+        for row in rows:
+            repo.link_tag(store, tag_id, "thread", int(row["id"]))
+        stats = repo.run_stats(store, ids["run"])
+        assert stats["tags"][0]["evidence_count"] == 2
+        assert stats["tags"][0]["distinct_authors"] == 2  # hashed per review author
 
     def test_steam_info_reports_a_game_or_says_it_is_missing(self, isolated_env, tmp_path, capsys, monkeypatch):
         db = ["--db", str(tmp_path / "info.db")]
