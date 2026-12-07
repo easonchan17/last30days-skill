@@ -616,3 +616,72 @@ class TestRedditArchive:
 class _Headers:
     def get_content_charset(self):
         return "utf-8"
+
+
+class TestSteamMetrics:
+    """The category-metrics capture and the offline heat ranking."""
+
+    @staticmethod
+    def _metrics_fetch(totals, players=4321, release="Aug 5, 2026"):
+        def handler(url, params=None, **kwargs):
+            if "GetNumberOfCurrentPlayers" in url:
+                return {"response": {"player_count": players, "result": 1}}
+            if "appdetails" in url:
+                return {"413150": {"success": True, "data": {
+                    "name": "Dummy Farm Game", "type": "game",
+                    "release_date": {"date": release},
+                    "recommendations": {"total": 900}}}}
+            payload = json.loads((params or {}).get("input_json", "{}"))
+            lang = (payload.get("languages") or [""])[0]
+            return {"response": {"reviews": [], "cursor": "",
+                                 "query_summary": {"num_reviews": 0,
+                                                   "total_reviews": totals.get(lang, 0)}}}
+        return handler
+
+    def test_capture_stores_lifetime_window_players_and_release(self, store):
+        ids = s.seed(store)
+        from game_research import metrics
+        result = metrics.capture_steam_metrics(
+            store, ids["game"], languages=("schinese", "english"), window_days=365,
+            fetch=self._metrics_fetch({"schinese": 36554, "english": 33128}))
+        assert result["requests"] == 6  # 2 lifetime + 2 window probes + 1 players + 1 appdetails
+        rows = {(r["metric"], r["language"]): r["value"] for r in store.execute(
+            "SELECT metric, language, value FROM game_metrics")}
+        assert rows[("reviews_lifetime", "schinese")] == "36554"
+        assert rows[("reviews_window", "english")] == "33128"
+        assert rows[("concurrent_players", "")] == "4321"
+        assert rows[("release_date", "")] == "2026-08-05"
+
+    def test_capture_is_refreshed_in_place_not_duplicated(self, store):
+        ids = s.seed(store)
+        from game_research import metrics
+        for _ in range(2):
+            metrics.capture_steam_metrics(
+                store, ids["game"], languages=("schinese", "english"), window_days=365,
+                fetch=self._metrics_fetch({"schinese": 100, "english": 200}))
+        assert store.execute("SELECT COUNT(*) AS n FROM game_metrics").fetchone()["n"] == 6
+
+    def test_heat_ranks_by_window_volume_and_estimates_users(self, store):
+        from game_research import heat, metrics
+        ids = s.seed(store)
+        other = repo.add_game(store, category_key="farming_life_sim",
+                              name_official="Second Dummy", steam_appid=999999)
+        metrics.record_metric(store, ids["game"], "reviews_lifetime", "500000", language="en")
+        metrics.record_metric(store, ids["game"], "reviews_window", "70000", language="en")
+        metrics.record_metric(store, ids["game"], "concurrent_players", "36000", caveat="瞬时值")
+        metrics.record_metric(store, other, "reviews_lifetime", "8000", language="en")
+        metrics.record_metric(store, other, "reviews_window", "300", language="en")
+        text = heat.render(store)
+        assert "类目热度榜" in text
+        lines = [line for line in text.splitlines() if line.startswith("| ")][1:]
+        assert "Dummy Farm Game" in lines[0] and "Second Dummy" in lines[1]  # ranked by window volume
+        assert "标杆级 / 高热" in lines[0] and "长尾级 / 温" in lines[1]
+        assert "10,000,000 ~ 25,000,000" in lines[0]  # 500k × [20, 50]
+
+    def test_a_game_without_an_appid_is_refused_before_requests(self, store):
+        ids = s.seed(store)
+        from game_research import metrics
+        game = repo.add_game(store, category_key="farming_life_sim", name_official="No Appid 2")
+        with pytest.raises(repo.RepositoryError):
+            metrics.capture_steam_metrics(store, game, languages=("schinese",), window_days=365,
+                                          fetch=s.FakeFetch())

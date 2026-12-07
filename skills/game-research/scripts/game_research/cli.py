@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import __version__, collect, config, lexicon, report, repository as repo, retention
+from . import __version__, collect, config, heat, lexicon, metrics, report, repository as repo, retention
 from . import evidence as manual, transport
 from .engine import EngineUnavailable
 from .queries import DIMENSIONS, InvalidQuery
@@ -43,6 +43,7 @@ _GROUP_HELP = {
     "category": "登记游戏类型", "game": "登记代表游戏", "run": "研究任务", "question": "研究问题",
     "query": "多语言搜索词", "collect": "采集", "steam": "查询", "evidence": "证据",
     "translate": "翻译", "tag": "证据标签", "finding": "研究发现", "sync": "复核与留存",
+    "metrics": "类目指标",
 }
 
 
@@ -247,6 +248,18 @@ def build_parser() -> argparse.ArgumentParser:
     stats = sub.add_parser("stats", help="输出覆盖率统计")
     stats.add_argument("run_id", type=int)
 
+    msteam = action("metrics", "steam", help="采集一款游戏的类目指标（评价总量/窗口量/在线人数/上线日期）")
+    msteam.add_argument("--game", type=int, required=True)
+    msteam.add_argument("--languages", default="schinese,tchinese,english")
+    msteam.add_argument("--window-days", type=int, default=365)
+    msteam.add_argument("--no-players", action="store_true", help="跳过同时在线人数")
+
+    heat_cmd = sub.add_parser("heat", help="输出类目热度榜（离线，读取已采集的指标）")
+    heat_cmd.add_argument("run_id", type=int, nargs="?", default=None,
+                          help="研究任务编号；给了就只排该任务附带的游戏")
+    heat_cmd.add_argument("--window-days", type=int, default=365)
+    heat_cmd.add_argument("--game", type=int, action="append", default=[], help="只排这些游戏编号，可重复")
+
     for name, help_text in (("youtube", "复核 YouTube 证据并清除已删除内容"),
                             ("keylol", "复核其乐帖子并清除已删除内容")):
         sync = action("sync", name, help=help_text)
@@ -415,6 +428,17 @@ def _run_command(args: argparse.Namespace, settings: config.Settings,
         _emit({"finding_ids": manual.import_findings(conn, args.run_id, _batch(args.json, []))})
     elif command == "stats":
         _emit(repo.run_stats(conn, args.run_id))
+    elif command == "metrics steam":
+        result = metrics.capture_steam_metrics(
+            conn, args.game, languages=tuple(_csv(args.languages)),
+            window_days=args.window_days, with_players=not args.no_players)
+        _emit(result)
+    elif command == "heat":
+        game_ids = args.game or None
+        if args.run_id is not None and not args.game:
+            game_ids = [int(r["game_id"]) for r in conn.execute(
+                "SELECT game_id FROM run_games WHERE run_id = ?", (args.run_id,))]
+        sys.stdout.write(heat.render(conn, window_days=args.window_days, game_ids=game_ids))
     elif command == "sync youtube":
         _emit(retention.sync_youtube(conn, settings.youtube_api_key,
                                      older_than_days=args.older_than_days, limit=args.limit))

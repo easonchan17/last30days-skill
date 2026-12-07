@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .engine import engine_module
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS platforms (
@@ -255,6 +255,18 @@ CREATE TABLE IF NOT EXISTS tool_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS game_metrics (
+    id INTEGER PRIMARY KEY,
+    game_id INTEGER NOT NULL REFERENCES games(id),
+    metric TEXT NOT NULL,
+    language TEXT NOT NULL DEFAULT '',
+    value TEXT NOT NULL,
+    captured_at TEXT NOT NULL,
+    caveat TEXT NOT NULL DEFAULT '',
+    UNIQUE (game_id, metric, language)
+);
+CREATE INDEX IF NOT EXISTS idx_metrics_game ON game_metrics(game_id, metric);
 """
 
 

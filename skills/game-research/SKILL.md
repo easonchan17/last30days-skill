@@ -72,6 +72,15 @@ python3 -m game_research game add --category farming_life_sim --name "Stardew Va
 python3 -m game_research run attach <run> --game 1
 ```
 
+### 第 2.5 步：采集类目指标，出热度榜
+
+```bash
+python3 -m game_research metrics steam --game 1
+python3 -m game_research heat 2
+```
+
+`metrics steam` 从官方接口采集四类指标存入指标表：累计评价（按语言）、研究窗口内的评价总量、当前在线人数、上线日期。`heat` 离线排序输出热度榜：按窗口评价量降序，附用户量估算区间（累计评价 × 20~50，行业经验系数，只作量级参考）和规模/势头/口碑三档。分档规则写在 `heat.py` 里，可被挑战；在线人数是瞬时值，不是日均。
+
 ### 第 3 步：生成研究问题
 
 按研究方法第 3 节，为每款游戏写出十个研究维度上的问题，写入 JSON 文件后登记：
