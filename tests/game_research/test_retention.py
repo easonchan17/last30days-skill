@@ -43,8 +43,8 @@ def test_sync_refreshes_what_is_online_and_erases_what_is_gone(store):
     updated = s.yt_comment("t1", " Top ", video="vid001")
     updated["snippet"]["likeCount"] = 9
     fetch = (s.FakeFetch()
-             .route("comments/list", s.yt_comments_page([updated]))
-             .route("videos/list", s.yt_videos(["vid001"])))
+             .route("comments", s.yt_comments_page([updated]))
+             .route("videos", s.yt_videos(["vid001"])))
     outcome = retention.sync_youtube(store, s.DUMMY_KEY, fetch=fetch)
     # r1 and t2 are gone from the comment listing; vid002 is gone from the video listing
     assert outcome["checked"] == 5 and outcome["removed"] == 3 and outcome["errors"] == []
@@ -78,9 +78,9 @@ def test_fresh_evidence_is_left_alone_and_costs_no_request(store):
 def test_an_api_error_during_sync_erases_nothing(store):
     _youtube_evidence(store)
     fetch = (s.FakeFetch()
-             .route("comments/list", s.raising(
+             .route("comments", s.raising(
                  transport.FetchError("YouTube 接口调用失败（HTTP 403）", 403, "")))
-             .route("videos/list", s.raising(
+             .route("videos", s.raising(
                  transport.FetchError("YouTube 接口调用失败（HTTP 403）", 403, ""))))
     outcome = retention.sync_youtube(store, s.DUMMY_KEY, fetch=fetch)
     assert outcome["removed"] == 0 and outcome["errors"]

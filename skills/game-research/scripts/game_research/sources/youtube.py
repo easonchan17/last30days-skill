@@ -63,7 +63,13 @@ def _map_error(exc: transport.FetchError, secrets: tuple[str, ...]) -> YouTubeEr
 
 
 def make_call(fetch: Callable[..., dict[str, Any]], api_key: str) -> Call:
-    """Bind an API key to the transport; returns ``call(resource, method, **params)``."""
+    """Bind an API key to the transport; returns ``call(resource, **params)``.
+
+    The URL is ``{API_BASE}/{resource}`` — the Data API v3 paths are
+    ``…/search``, ``…/videos``, ``…/commentThreads`` and ``…/comments``;
+    ``/list`` is not part of the path (verified live 2026-12-07: ``/search/list``
+    answered HTTP 404 while the parameter form works).
+    """
     api_key = (api_key or "").strip()
     if not api_key:
         raise MissingApiKey(
@@ -71,10 +77,10 @@ def make_call(fetch: Callable[..., dict[str, Any]], api_key: str) -> Call:
             "或把它写进 ~/.config/game-research/keys.env（权限 600）。"
         )
 
-    def call(resource: str, method: str, **params: Any) -> dict[str, Any]:
+    def call(resource: str, **params: Any) -> dict[str, Any]:
         clean = {k: v for k, v in params.items() if v is not None and v != ""}
         try:
-            return fetch(f"{API_BASE}/{resource}/{method}", params=clean,
+            return fetch(f"{API_BASE}/{resource}", params=clean,
                          headers={"X-goog-api-key": api_key})
         except transport.FetchError as exc:
             raise _map_error(exc, (api_key,)) from exc
@@ -96,7 +102,7 @@ def search_videos(call: Call, query: str, *, published_after: str | None = None,
     """Search public videos. Each call (including each extra page) costs one search."""
     if order not in ("date", "rating", "relevance", "title", "viewCount"):
         raise ValueError("order 只能是 date、rating、relevance、title 或 viewCount")
-    data = call("search", "list", part="snippet", type="video", q=query,
+    data = call("search", part="snippet", type="video", q=query,
                 maxResults=max(1, min(int(max_results), 50)), order=order,
                 publishedAfter=published_after, publishedBefore=published_before,
                 relevanceLanguage=relevance_language, regionCode=region_code,
@@ -127,7 +133,7 @@ def video_details(call: Call, video_ids: list[str]) -> dict[str, dict[str, Any]]
     ids = [v for v in dict.fromkeys(video_ids) if v]
     out: dict[str, dict[str, Any]] = {}
     for start in range(0, len(ids), 50):
-        data = call("videos", "list", part="snippet,statistics,contentDetails",
+        data = call("videos", part="snippet,statistics,contentDetails",
                     id=",".join(ids[start:start + 50]))
         for item in data.get("items") or []:
             video_id = str(item.get("id") or "")
@@ -173,9 +179,9 @@ def comment_threads(call: Call, video_id: str, *, order: str = "relevance",
     """Top-level comment threads of a video; each carries up to a few replies."""
     if order not in ("time", "relevance"):
         raise ValueError("order 只能是 time 或 relevance")
-    data = call("commentThreads", "list", part="snippet,replies", videoId=video_id,
+    data = call("commentThreads", part="snippet,replies", videoId=video_id,
                 order=order, maxResults=max(1, min(int(max_results), 100)),
-                textFormat="plain", pageToken=page_token)
+                textFormat="plainText", pageToken=page_token)
     threads = []
     for item in data.get("items") or []:
         snippet = item.get("snippet") or {}
@@ -194,8 +200,8 @@ def comment_threads(call: Call, video_id: str, *, order: str = "relevance",
 def comment_replies(call: Call, parent_id: str, *, max_results: int = 100,
                     page_token: str | None = None) -> dict[str, Any]:
     """All replies under one top-level comment."""
-    data = call("comments", "list", part="snippet", parentId=parent_id,
-                maxResults=max(1, min(int(max_results), 100)), textFormat="plain",
+    data = call("comments", part="snippet", parentId=parent_id,
+                maxResults=max(1, min(int(max_results), 100)), textFormat="plainText",
                 pageToken=page_token)
     replies = [_comment(item) for item in data.get("items") or []]
     return {"replies": [r for r in replies if r["comment_id"]],

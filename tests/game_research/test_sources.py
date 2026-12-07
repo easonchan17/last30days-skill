@@ -126,7 +126,7 @@ class TestYouTube:
         result = _collect_youtube(store, ids, fetch)
         assert (result.threads, result.comments, result.completeness) == (2, 3, "full")
         search = fetch.calls[0]
-        assert search["url"] == "https://www.googleapis.com/youtube/v3/search/list"
+        assert search["url"] == "https://www.googleapis.com/youtube/v3/search"
         assert search["params"]["q"] == "假农场 为什么弃坑"
         assert search["params"]["relevanceLanguage"] == "zh" and search["params"]["regionCode"] == "CN"
         assert search["params"]["type"] == "video" and search["params"]["publishedAfter"]
@@ -155,7 +155,7 @@ class TestYouTube:
         result = _collect_youtube(store, ids, fetch, search_budget=1)
         assert result.threads == 2 and result.comments == 3
         assert "预算" in result.stopped and result.completeness == "partial"
-        assert sum(1 for call in fetch.urls() if "search/list" in call) == 1
+        assert sum(1 for call in fetch.urls() if "youtube/v3/search" in call) == 1
 
     def test_nothing_is_searched_without_a_budget(self, store):
         ids = s.seed(store)
@@ -180,7 +180,7 @@ class TestYouTube:
         fetch = _youtube_fetch()
         result = _collect_youtube(store, ids, fetch, fetch_replies=False, video_ids=["vid001"])
         assert result.comments == 3  # two top-level comments and the one inline reply
-        assert not any("comments/list" in url for url in fetch.urls())
+        assert not any("youtube/v3/comments" in url for url in fetch.urls())
 
     def test_through_the_real_transport_every_request_is_honest(self, store, monkeypatch):
         ids = s.seed(store)

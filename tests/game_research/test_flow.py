@@ -379,7 +379,7 @@ class TestCommandLine:
         code, out, err = self._cli(db + ["collect", "youtube", "1", "--game", "1", "--video",
                                          "https://www.youtube.com/watch?v=abcdefghijk"], capsys, monkeypatch)
         assert code == 0 and "youtube：帖子 1（新增 1），评论 1（新增 1）" in out
-        assert not any("search/list" in url for url in routed.urls())
+        assert not any("youtube/v3/search" in url for url in routed.urls())
         code, out, _ = self._cli(db + ["usage"], capsys, monkeypatch)
         assert json.loads(out)["youtube_search_used"] == 0
         code, _, err = self._cli(db + ["collect", "youtube", "1", "--game", "1", "--video", "not a video"],

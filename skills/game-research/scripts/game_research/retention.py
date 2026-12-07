@@ -44,7 +44,7 @@ def sync_youtube(conn: sqlite3.Connection, api_key: str, *, older_than_days: int
     for start in range(0, len(external_ids), 100):
         outcome["requests"] += 1
         try:
-            page = call("comments", "list", part="snippet", id=",".join(external_ids[start:start + 100]))
+            page = call("comments", part="snippet", id=",".join(external_ids[start:start + 100]))
         except youtube.YouTubeError as exc:
             outcome["errors"].append(str(exc))
             continue
@@ -72,7 +72,7 @@ def sync_youtube(conn: sqlite3.Connection, api_key: str, *, older_than_days: int
     for start in range(0, len(videos), 50):
         outcome["requests"] += 1
         try:
-            page = call("videos", "list", part="statistics", id=",".join(v["external_id"] for v in videos[start:start + 50]))
+            page = call("videos", part="statistics", id=",".join(v["external_id"] for v in videos[start:start + 50]))
         except youtube.YouTubeError as exc:
             outcome["errors"].append(str(exc))
             continue
